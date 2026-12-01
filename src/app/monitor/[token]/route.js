@@ -8,6 +8,7 @@
  *   - Lê o HTML estático de public/monitor/index.html
  *   - Injeta window.__MONITOR_TOKEN__ = '<token>' antes do </head>
  *   - Injeta public/monitor/stale.js antes do </body> (card cinza sem sinal)
+ *   - Injeta public/monitor/ui.js antes do </body> (botão de tela cheia)
  *   - Serve o HTML diretamente como Response
  *
  * IMPORTANTE: Este arquivo deve ser route.js (Route Handler), não page.jsx.
@@ -36,7 +37,11 @@ export async function GET(req, { params }) {
   html = html.replace('</head>', injection + '</head>')
 
   // Card cinza quando o atleta deixa de enviar dados (ver public/monitor/stale.js)
-  html = html.replace('</body>', '<script src="/monitor/stale.js"></script>\n</body>')
+  // e botão de tela cheia (ver public/monitor/ui.js)
+  html = html.replace(
+    '</body>',
+    '<script src="/monitor/stale.js"></script>\n<script src="/monitor/ui.js"></script>\n</body>'
+  )
 
   return new NextResponse(html, {
     headers: { 'Content-Type': 'text/html; charset=utf-8' },

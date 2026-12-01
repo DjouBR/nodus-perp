@@ -36,4 +36,5 @@
 |---|---|---|
 | 3 | Sensores | ID do sensor no cadastro do atleta; inventário de sensores da academia para o dropdown do Lobby |
 | 4 | ant-server | Reenvio de leituras antigas faz o card voltar a ficar verde nas Telas 2 e 3 |
-| 5 | Tela de atletas | Cards Ativos, Inativos e Com sensor contam só a página atual (o total e o rodapé já foram corrigidos) |
+| 5 | Tela de atletas | Cards Ativos, Inativos e Com sensor contam só a página atual (o total e o rodapé já foram corrigidos; o erro dos cards foi visto de novo no teste de 01/12/2026) |
+| 6 | Gráfico de FC | Eixo de tempo: mostrar horário real e limitar o gráfico ao período da sessão (hoje inclui amostras de antes do início quando o sensor fica ligado e o ant-server não é reiniciado) |

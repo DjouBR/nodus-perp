@@ -6,6 +6,10 @@
  * GET /api/sessions/[id]/hr-series (session_hr_series, 1 amostra a cada 5 s) e são
  * recarregados a cada 5 s enquanto o modal está aberto.
  *
+ * Coluna da direita: um card pequeno para cada variável que a Tela 3 está exibindo
+ * para o atleta. Os valores são lidos do próprio card/linha do atleta na Tela 3
+ * (elementos [data-v] dentro de [data-aid]) e atualizados a cada 1 s.
+ *
  * Usa as classes .modal, .mbox, .mh, .mbd e .btn do coach.html.
  * O eixo X usa o tempo decorrido desde a primeira amostra (evita erro de fuso).
  */
@@ -20,11 +24,13 @@
   var pad = function (n) { return String(n).padStart(2, '0') }
   var mmss = function (sec) { sec = Math.max(0, Math.round(sec)); return pad(Math.floor(sec / 60)) + ':' + pad(sec % 60) }
 
-  var cur = null, timer = null, pts = [], info = null, range = 0, hv = null, geo = null, lastAid = null
+  var cur = null, timer = null, ptimer = null, pts = [], info = null, range = 0, hv = null, geo = null, lastAid = null
 
   var st = document.createElement('style')
   st.textContent =
     '#chm{z-index:65}' +
+    '#chm .mbd{display:flex;gap:16px;align-items:flex-start}' +
+    '.chmain{flex:1;min-width:0}' +
     '.chr{display:flex;gap:6px;margin-bottom:10px}' +
     '.chr button{border:1px solid #d1d5db;background:#f9fafb;border-radius:8px;padding:5px 12px;font-size:12px;font-weight:600;cursor:pointer;font-family:inherit}' +
     '.chr button.on{background:#111827;color:#fff;border-color:#111827}' +
@@ -33,7 +39,16 @@
     '#chC{display:block;width:100%;border:1px solid #e5e7eb;border-radius:8px;background:#fff}' +
     '.chl{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;margin-top:8px;color:#4b5563}' +
     '.chl i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}' +
-    '.chn{font-size:12px;color:#6b7280;margin-top:6px}'
+    '.chn{font-size:12px;color:#6b7280;margin-top:6px}' +
+    '.chp{width:270px;flex:none;max-height:calc(90vh - 120px);overflow:auto}' +
+    '.chph{font-size:13px;font-weight:700;margin-bottom:8px;color:#111827}' +
+    '.chph small{display:block;font-weight:500;color:#6b7280;margin-top:2px}' +
+    '.chg{display:grid;grid-template-columns:1fr 1fr;gap:8px}' +
+    '.chk{border:1px solid #e5e7eb;border-radius:10px;padding:8px 6px;text-align:center;background:#f9fafb;min-width:0}' +
+    '.chk i{font-size:16px}' +
+    '.chk b{display:block;font-size:20px;font-weight:800;line-height:1.2;font-variant-numeric:tabular-nums;color:#111827}' +
+    '.chk small{display:block;font-size:10px;color:#6b7280;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}' +
+    '@media(max-width:900px){#chm .mbd{flex-direction:column}.chp{width:100%;max-height:none}}'
   document.head.appendChild(st)
 
   var m = document.createElement('div')
@@ -41,14 +56,17 @@
   m.className = 'modal'
   m.hidden = true
   m.innerHTML =
-    "<div class='mbox' style='width:min(940px,96vw)'>" +
+    "<div class='mbox' style='width:min(1240px,96vw)'>" +
     "<div class='mh'><b id='chT'>Gráfico de FC</b><button class='btn' id='chX'>Fechar</button></div>" +
     "<div class='mbd'>" +
+    "<div class='chmain'>" +
     "<div class='chr' id='chR'><button data-r='5'>5 min</button><button data-r='15'>15 min</button><button data-r='30'>30 min</button><button data-r='0' class='on'>Tudo</button></div>" +
     "<div class='chs' id='chS'></div>" +
     "<canvas id='chC' height='320'></canvas>" +
     "<div class='chl'><span><i style='background:#8bc34a'></i>Z1 &lt; 60%</span><span><i style='background:#00bcd4'></i>Z2 60-70%</span><span><i style='background:#ffeb3b'></i>Z3 70-80%</span><span><i style='background:#ff9800'></i>Z4 80-90%</span><span><i style='background:#f44336'></i>Z5 ≥ 90%</span></div>" +
     "<div class='chn' id='chN'></div>" +
+    '</div>' +
+    "<aside class='chp' id='chP'></aside>" +
     '</div></div>'
   document.body.appendChild(m)
 
@@ -78,6 +96,60 @@
       '<span>Máx <b>' + hi + '</b></span>' +
       '<span>Mín <b>' + lo + '</b></span>' +
       '<span>' + data.length + ' amostras</span>'
+  }
+
+  function hostOf(id) {
+    var key = window.CSS && CSS.escape ? CSS.escape(id) : String(id).replace(/"/g, '')
+    return document.querySelector('[data-aid="' + key + '"]')
+  }
+
+  function kcard(icon, value, label) {
+    var c = document.createElement('div')
+    c.className = 'chk'
+    if (icon) c.appendChild(icon.cloneNode(true))
+    var b = document.createElement('b')
+    b.textContent = value
+    c.appendChild(b)
+    var s = document.createElement('small')
+    s.textContent = label
+    c.appendChild(s)
+    return c
+  }
+
+  function panel() {
+    var el = $('chP')
+    if (!cur) return
+    var keep = el.scrollTop
+    el.textContent = ''
+    var host = hostOf(cur)
+    if (!host) {
+      el.textContent = 'Este atleta não está visível na Tela 3.'
+      return
+    }
+    var head = document.createElement('div')
+    head.className = 'chph'
+    head.textContent = 'Dados do atleta'
+    var zb = host.querySelector('.zb'), sub = host.querySelector('.nm small')
+    var line = ((zb ? zb.textContent.trim() : '') + (sub ? (zb && zb.textContent.trim() ? ' · ' : '') + sub.textContent : '')).trim()
+    if (line) {
+      var sm = document.createElement('small')
+      sm.textContent = line
+      head.appendChild(sm)
+    }
+    el.appendChild(head)
+
+    var grid = document.createElement('div')
+    grid.className = 'chg'
+    var seen = {}
+    host.querySelectorAll('[data-v]').forEach(function (c) {
+      var v = c.querySelector('b'), lab = c.querySelector('small') || c.querySelector('.tl span')
+      seen[c.dataset.v] = 1
+      grid.appendChild(kcard(c.querySelector('i'), v ? v.textContent : '—', lab ? lab.textContent : (c.title || c.dataset.v)))
+    })
+    var k = host.querySelector('[data-k]')
+    if (k && !seen.kcal) grid.appendChild(kcard(host.querySelector('.th .tk i'), k.textContent, 'kcal'))
+    el.appendChild(grid)
+    el.scrollTop = keep
   }
 
   function draw() {
@@ -192,15 +264,19 @@
     $('chN').textContent = 'Carregando…'
     m.hidden = false
     draw()
+    panel()
     load()
     clearInterval(timer)
+    clearInterval(ptimer)
     timer = setInterval(load, 5000)
+    ptimer = setInterval(panel, 1000)
   }
 
   function closeChart() {
     m.hidden = true
     cur = null
     clearInterval(timer)
+    clearInterval(ptimer)
   }
 
   $('chX').addEventListener('click', closeChart)

@@ -8,6 +8,7 @@
  *   window.__SESSION_ID__ — id da sessão
  *   window.__ANT_PORT__   — porta do ant-server (WebSocket)
  *   <script src="/monitor/coach-chart.js"> — gráfico de FC por atleta (etapa C)
+ *   <script src="/monitor/ui.js"> — ícones de tela cheia e de configuração
  *
  * Os dados da sessão e dos atletas vêm de GET /api/sessions/[id], que já aplica
  * o isolamento por tenant/coach. Aqui só validamos login e role.
@@ -49,7 +50,10 @@ export async function GET(req, { params }) {
     `<script>window.__SESSION_ID__ = ${JSON.stringify(String(id))};` +
     `window.__ANT_PORT__ = ${JSON.stringify(String(antPort))};</script>\n`
   html = html.replace('</head>', injection + '</head>')
-  html = html.replace('</body>', '<script src="/monitor/coach-chart.js"></script>\n</body>')
+  html = html.replace(
+    '</body>',
+    '<script src="/monitor/coach-chart.js"></script>\n<script src="/monitor/ui.js"></script>\n</body>'
+  )
 
   return new NextResponse(html, {
     headers: {

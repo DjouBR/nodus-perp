@@ -1,16 +1,16 @@
 # FASE 7 — Monitoramento ANT+ em Tempo Real
 
-> Última atualização: 01/12/2026 — Etapas 7.1 a 7.4 concluídas; Tela 3 (7.5) com as etapas A, B e C entregues. A etapa B foi testada com 16 atletas; a etapa C ainda não foi testada.
+> Última atualização: 01/12/2026 — Etapas 7.1 a 7.4 concluídas; Tela 3 (7.5) com as etapas A, B e C entregues e testadas pelo responsável (16 atletas; gráfico funcionando). Falta o teste do painel lateral do gráfico e dos ajustes de interface de 01/12/2026.
 
 Pipeline: sensor ANT+ → `ant-server` (porta 3001) → WebSocket `/ws/heartrate` → Tela 2 (TV) e Tela 3 (treinador); gravação em `session_hr_series` a cada 5 s.
 
 ## Telas
 
-| Tela | Rota | Acesso | Arquivo |
+| Tela | Rota | Acesso | Arquivos |
 |---|---|---|---|
 | 1 — Lobby | `/sessions/[id]/lobby` | staff | `src/views/sessions/lobby/LobbyView.jsx` |
-| 2 — Monitor dos atletas (TV) | `/monitor/[token]` | público, por token | `public/monitor/index.html` + `stale.js` |
-| 3 — Monitor do treinador | `/sessions/[id]/monitor` | `tenant_admin`, `coach`, `academy_coach` | `public/monitor/coach.html` + `coach-chart.js` |
+| 2 — Monitor dos atletas (TV) | `/monitor/[token]` | público, por token | `public/monitor/index.html` + `stale.js` + `ui.js` |
+| 3 — Monitor do treinador | `/sessions/[id]/monitor` | `tenant_admin`, `coach`, `academy_coach` | `public/monitor/coach.html` + `coach-chart.js` + `ui.js` |
 
 ## Etapas
 
@@ -34,6 +34,7 @@ Pipeline: sensor ANT+ → `ant-server` (porta 3001) → WebSocket `/ws/heartrate
 - `7634e78`: grade em CSS Grid sem rolagem, cabeçalho colado no topo com 100% da largura, nome limitado a 16 caracteres, moedas e anel como no modelo.
 - `9fccd57`: card cinza quando passam 10 s sem dado ou a FC é 0 (`public/monitor/stale.js`, injetado por `src/app/monitor/[token]/route.js`).
 - Teste de 01/12/2026 com 16 atletas simultâneos: funcionou.
+- 01/12/2026: o ícone `fa-expand` do cabeçalho passa a alternar a tela cheia (`public/monitor/ui.js`). Ainda não testado.
 
 ### ✅ 7.5 — Monitor do treinador (Tela 3)
 
@@ -48,20 +49,28 @@ Pipeline: sensor ANT+ → `ant-server` (porta 3001) → WebSocket `/ws/heartrate
 - Remover da sessão: desvincula o sensor (`assign-sensor` com serial nulo) e desfaz o check-in (`checkin-staff`, que alterna o valor); confere de novo após 12 s porque o `autoCheckin` pode refazer o check-in enquanto o cache do ant-server (10 s) ainda resolve o sensor.
 - Alertas no cabeçalho: contagem de atletas sem sinal e em Z5; a linha mostra há quanto tempo está sem sinal.
 - Os botões de controle somem com a sessão encerrada ou cancelada.
-- Teste de 01/12/2026 com 16 atletas: o responsável informou que tudo funcionou. O reteste do botão Encerrar depois da correção do `/finish` ainda precisa ser confirmado.
+- Testada pelo responsável em 01/12/2026 com 16 atletas simultâneos: funcionou. O botão Encerrar já estava funcionando depois da correção `3c37eb0`.
 
-**Etapa C ✅ (commit `feat(monitor): etapa C da Tela 3`, 01/12/2026 — ver `git log`; ainda não testada)**
+**Etapa C ✅ (`b410833` e commit seguinte, 01/12/2026)**
 - Menu ⋮ do atleta ganha **Gráfico de FC**: modal com a curva de FC da sessão.
 - Faixas coloridas por zona (60/70/80/90% da FC máxima do atleta), linha colorida pela zona de cada amostra, cursor com hora, bpm e zona.
 - Filtros: 5 min, 15 min, 30 min e tudo. Resumo com última, média, máxima, mínima e número de amostras. Atualiza a cada 5 s.
 - Os dados vêm do banco por `GET /api/sessions/[id]/hr-series?athleteId=` (login, role de treinador e mesma sessão do tenant ou do coach). Por isso o gráfico mostra também o que aconteceu antes de a tela ser aberta.
 - Implementado em `public/monitor/coach-chart.js`, que não depende do `coach.html`; a rota `src/app/sessions/[id]/monitor/route.js` injeta o script antes de `</body>`.
 - Limite de 5000 amostras por consulta (cerca de 7 horas).
+- Testado pelo responsável em 01/12/2026: funcionou bem; precisa de mais testes no futuro.
+- **Painel lateral (01/12/2026, ainda não testado):** o modal ganhou, à direita, um card pequeno para cada variável exibida para o atleta na Tela 3 (ícone, valor e nome), mais a zona e o status. Os valores são lidos da própria linha ou card do atleta na Tela 3 e atualizam a cada 1 s. Mostra só o que está configurado na tela; em tela estreita, a coluna passa para baixo do gráfico.
+
+**Ajustes de interface (01/12/2026, ainda não testados)**
+- `public/monitor/ui.js` (novo), injetado pelas rotas das Telas 2 e 3.
+- Tela 2: o ícone `fa-expand` do cabeçalho alterna a tela cheia.
+- Telas 2 e 3: o ícone troca entre `fa-expand` e `fa-compress` conforme o estado.
+- Tela 3: o botão de configuração (`#bCfg`) usa a engrenagem (`fa-gear`). O botão `#bFs` já usava `fa-expand` e já alternava a tela cheia.
 
 ### ✅ `PUT /api/sessions/[id]/finish`
 - Calcula, por atleta com check-in, FC média, máxima e mínima, calorias, TRIMP Banister, TRIMP Edwards e pontos (`Z1×1,0 + Z2×1,5 + Z3×2,5 + Z4×4,0 + Z5×3,0` por minuto), grava em `session_athletes`, marca a sessão como `finished`, revoga o token do monitor e avisa o ant-server.
 - Roles: `tenant_admin`, `coach`, `academy_coach`.
-- **Correção `3c37eb0` (27/11/2026):** a consulta pedia `ap.hr_resting`, coluna que não existe (o nome é `hr_rest`), e a rota respondia 500 antes de gravar qualquer coisa. Também reconhece gênero `F` no TRIMP (o banco guarda `M`, `F` ou `other`) e devolve erros em JSON.
+- **Correção `3c37eb0` (27/11/2026):** a consulta pedia `ap.hr_resting`, coluna que não existe (o nome é `hr_rest`), e a rota respondia 500 antes de gravar qualquer coisa. Também reconhece gênero `F` no TRIMP (o banco guarda `M`, `F` ou `other`) e devolve erros em JSON. Confirmado funcionando pelo responsável.
 
 ### 🔲 7.6 — Check-in automático via FC
 - Já funciona pelo `autoCheckin` do ant-server. Falta decidir o que fazer com a remoção manual (ver issue #4).
@@ -100,22 +109,25 @@ Os ícones e as cores seguem a primeira linha do esboço `teste-monitor-prof2.ht
 | FC de repouso | A coluna de `athlete_profiles` é `hr_rest`. O `/finish` usava `hr_resting` e falhava (corrigido em `3c37eb0`). Sem valor, o cálculo usa 60 bpm |
 | Gênero | `users.gender` guarda `M`, `F` ou `other`. Qualquer comparação deve usar `/^f/i` |
 | Cronômetro da Tela 3 | Conta desde a abertura da tela com a sessão ativa; não usa o horário de início por causa do fuso |
-| Gráfico de FC | O eixo X mostra o tempo decorrido desde a primeira amostra, porque os `datetime` do MySQL chegam sem fuso e deslocados em 3 h |
+| Gráfico de FC, eixo X | Mostra o tempo decorrido desde a primeira amostra do atleta, porque os `datetime` do MySQL chegam sem fuso e deslocados em 3 h. No teste de 01/12/2026 o sensor ficou ligado e o ant-server não foi reiniciado, e o eixo ficou estranho. Melhoria na issue #6 |
+| Painel do gráfico | Os cards laterais leem os elementos `[data-v]` dentro de `[data-aid]` da Tela 3. Se o coach.html mudar esses atributos, o painel precisa acompanhar |
+| `ui.js` | Solução rápida: um script injetado ajusta os ícones e a tela cheia sem reescrever `index.html` e `coach.html`. Quando algum dos dois for regravado, mover essas linhas para o HTML e apagar o script |
 | Zerar calorias | A mensagem `reset_calories` sem `athleteId` zera todos os atletas do ant-server, não só os da sessão |
 | Reenvio de leituras | O ant-server reenvia a última leitura de cada atleta ao conectar (`initial_data`) e em `reset_all`; os clientes tratam como leitura nova. Ver issue #4 |
 | Configuração da Tela 3 | Salva por navegador; mover para o banco por usuário fica para depois |
-| Total de atletas | `GET /api/athletes` devolvia `total: data.length` (total da página). Agora devolve o `COUNT(*)` e, para o role `coach`, o filtro por `coach_id` está no SQL. Cards de resumo: issue #5 |
+| Total de atletas | `GET /api/athletes` devolvia `total: data.length` (total da página). Corrigido em `b410833` (confirmado pelo responsável). Os cards Ativos, Inativos e Com sensor ainda contam só a página: issue #5 |
 
 ## Pendências da Fase 7
 
-- [ ] Confirmar o reteste do botão Encerrar depois da correção `3c37eb0` (resumo na tela, Lobby fora de Em Andamento, Tela 2 com Sessão Encerrada).
-- [ ] Testar a etapa C (gráfico de FC) com atletas ao vivo e com a sessão encerrada.
+- [ ] Testar o painel lateral do gráfico, a tela cheia da Tela 2 e os ícones novos (`ui.js`).
+- [ ] Mais testes do gráfico de FC (atletas ao vivo, vários atletas abertos em sequência, sessão encerrada).
+- [ ] Issue #6: eixo de tempo do gráfico (horário real e limite pelo início e fim da sessão).
+- [ ] Issue #5: cards Ativos, Inativos e Com sensor da tela de atletas.
 - [ ] Issue #4: corrigir o reenvio de leituras antigas (ant-server e clientes).
 - [ ] Issue #3: ID do sensor no cadastro do atleta e inventário de sensores da academia.
-- [ ] Issue #5: cards de resumo da tela de atletas.
 - [ ] Conferir as fórmulas e os dados da Tela 3 (TRIMP, TRIMP/min, HRR, deriva, tempo nas zonas alvo) contra os valores gravados pelo `/finish`.
 - [ ] Fontes de dados para EPOC, MI, ML, PSE e VFC.
 - [ ] Salvar a configuração da Tela 3 no banco, por usuário.
-- [ ] Mover `stale.js` para dentro do `index.html` (ligado à issue #4).
+- [ ] Mover `stale.js` e `ui.js` para dentro dos HTML (ligação com a issue #4).
 - [ ] Cronômetro da Tela 3 a partir do início real da sessão.
 - [ ] Acrescentar no topo do `DEVELOPMENT_PLAN.md` a linha que aponta para `docs/plano/README.md`.
