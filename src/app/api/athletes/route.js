@@ -51,6 +51,13 @@ export async function GET(request) {
     if (session.user.role !== 'super_admin' && session.user.tenant_id)
       conditions.push(eq(users.tenant_id, session.user.tenant_id))
 
+    // Coach independente: só os atletas vinculados a ele.
+    // O filtro fica no SQL (antes era feito depois da paginação e distorcia o total).
+    if (session.user.role === 'coach')
+      conditions.push(
+        sql`${users.id} IN (SELECT user_id FROM athlete_profiles WHERE coach_id = ${session.user.id})`
+      )
+
     if (search)
       conditions.push(or(like(users.name, `%${search}%`), like(users.email, `%${search}%`)))
 
@@ -97,37 +104,22 @@ export async function GET(request) {
 
     const ids = athleteRows.map(a => a.id)
 
-    // Para coach: filtra athlete_profiles pelo coach_id da sessão
-    let profilesQuery = db.select().from(athlete_profiles)
+    const profiles   = await db.select().from(athlete_profiles)
       .where(sql`${athlete_profiles.user_id} IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`)
-
-    if (session.user.role === 'coach') {
-      profilesQuery = db.select().from(athlete_profiles)
-        .where(and(
-          sql`${athlete_profiles.user_id} IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`,
-          eq(athlete_profiles.coach_id, session.user.id)
-        ))
-    }
-
-    const profiles   = await profilesQuery
     const sensorList = await db.select().from(sensors)
       .where(sql`${sensors.athlete_id} IN (${sql.join(ids.map(id => sql`${id}`), sql`, `)})`)
 
     const profileMap = Object.fromEntries(profiles.map(p => [p.user_id, p]))
     const sensorMap  = Object.fromEntries(sensorList.map(s => [s.athlete_id, s]))
 
-    // Para coach: exibe só atletas que têm profile vinculado ao coach
-    let data = athleteRows.map(a => ({
+    const data = athleteRows.map(a => ({
       ...a,
       profile: profileMap[a.id] ?? null,
       sensor:  sensorMap[a.id]  ?? null,
     }))
 
-    if (session.user.role === 'coach') {
-      data = data.filter(a => a.profile !== null)
-    }
-
-    return NextResponse.json({ data, total: data.length, page, perPage, totalPages })
+    // total = contagem de todos os atletas do filtro (não só da página atual)
+    return NextResponse.json({ data, total, page, perPage, totalPages })
 
   } catch (error) {
     console.error('[GET /api/athletes]', error)
