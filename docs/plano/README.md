@@ -27,7 +27,7 @@
 | 1 a 6 | Fundação, navegação, atletas, coaches, dashboards, sessões | Concluídas | `DEVELOPMENT_PLAN.md` |
 | 4.3 | LGPD: pending deletion e notificações | Pendente | `DEVELOPMENT_PLAN.md` |
 | 5.1 / 5.2 | Upload de avatar; dashboard customizável | Pendentes | `DEVELOPMENT_PLAN.md` |
-| 7 | Monitoramento ANT+ em tempo real | **Em andamento** (Telas 1 a 3 entregues) | `fase-07-monitoramento.md` |
+| 7 | Monitoramento ANT+ em tempo real | **Em andamento** (7.1 a 7.5 concluídas; falta a 7.6) | `fase-07-monitoramento.md` |
 | 8 a 16 | Prescrição, financeiro, PWA, OAuth, gamificação, permissões, relatórios, páginas por role, deploy | Pendentes | `DEVELOPMENT_PLAN.md` |
 
 ## Issues abertas
@@ -36,5 +36,5 @@
 |---|---|---|
 | 3 | Sensores | ID do sensor no cadastro do atleta; inventário de sensores da academia para o dropdown do Lobby |
 | 4 | ant-server | Reenvio de leituras antigas faz o card voltar a ficar verde nas Telas 2 e 3 |
-| 5 | Tela de atletas | Cards Ativos, Inativos e Com sensor contam só a página atual (o total e o rodapé já foram corrigidos; o erro dos cards foi visto de novo no teste de 01/12/2026) |
-| 6 | Gráfico de FC | Eixo de tempo: mostrar horário real e limitar o gráfico ao período da sessão (hoje inclui amostras de antes do início quando o sensor fica ligado e o ant-server não é reiniciado) |
+| 5 | Tela de atletas | Cards Ativos, Inativos e Com sensor contam só a página atual (o total e o rodapé já foram corrigidos) |
+| 6 | Gráfico de FC | Eixo de tempo com horário real, limite de 5000 amostras (hoje o gráfico trava) e séries extras com botões liga/desliga (%FCMáx, TRIMP, kcal) |

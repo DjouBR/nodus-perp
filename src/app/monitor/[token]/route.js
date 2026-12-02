@@ -7,6 +7,7 @@
  * Estratégia:
  *   - Lê o HTML estático de public/monitor/index.html
  *   - Injeta window.__MONITOR_TOKEN__ = '<token>' antes do </head>
+ *   - Aponta o Font Awesome para /monitor/css/all.css (com ou sem barra inicial no HTML)
  *   - Injeta public/monitor/stale.js antes do </body> (card cinza sem sinal)
  *   - Injeta public/monitor/ui.js antes do </body> (botão de tela cheia)
  *   - Serve o HTML diretamente como Response
@@ -35,6 +36,10 @@ export async function GET(req, { params }) {
   // Injeta o token como variável global JS antes do </head>
   const injection = `<script>window.__MONITOR_TOKEN__ = ${JSON.stringify(token)};</script>\n`
   html = html.replace('</head>', injection + '</head>')
+
+  // Font Awesome: o arquivo fica em /monitor/css/all.css (fora do Git).
+  // Aceita o href com ou sem barra inicial, para não depender da URL da página.
+  html = html.replace(/href=(["'])\/?css\/all\.css\1/g, 'href="/monitor/css/all.css"')
 
   // Card cinza quando o atleta deixa de enviar dados (ver public/monitor/stale.js)
   // e botão de tela cheia (ver public/monitor/ui.js)

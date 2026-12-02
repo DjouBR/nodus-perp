@@ -7,6 +7,7 @@
  * Serve public/monitor/coach.html em tela cheia (sem o layout Vuexy) e injeta:
  *   window.__SESSION_ID__ — id da sessão
  *   window.__ANT_PORT__   — porta do ant-server (WebSocket)
+ *   href do Font Awesome apontando para /monitor/css/all.css
  *   <script src="/monitor/coach-chart.js"> — gráfico de FC por atleta (etapa C)
  *   <script src="/monitor/ui.js"> — ícones de tela cheia e de configuração
  *
@@ -50,6 +51,11 @@ export async function GET(req, { params }) {
     `<script>window.__SESSION_ID__ = ${JSON.stringify(String(id))};` +
     `window.__ANT_PORT__ = ${JSON.stringify(String(antPort))};</script>\n`
   html = html.replace('</head>', injection + '</head>')
+
+  // Font Awesome: o arquivo fica em /monitor/css/all.css (fora do Git).
+  // Aceita o href com ou sem barra inicial, para não depender da URL da página.
+  html = html.replace(/href=(["'])\/?css\/all\.css\1/g, 'href="/monitor/css/all.css"')
+
   html = html.replace(
     '</body>',
     '<script src="/monitor/coach-chart.js"></script>\n<script src="/monitor/ui.js"></script>\n</body>'
