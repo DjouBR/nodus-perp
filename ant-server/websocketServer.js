@@ -7,9 +7,9 @@ import {
   updateSessionAthleteAggregates,
 } from './db.js'
 
-// ────────────────────────────────────────────────────────────────────────────
+// ────────────────────────────────────────────────────────────────────────────────────────────
 // HELPERS DE CÁLCULO
-// ────────────────────────────────────────────────────────────────────────────
+// ────────────────────────────────────────────────────────────────────────────────────────────
 
 function calculateZone(heartRate, maxHeartRate) {
   const pct = (heartRate / maxHeartRate) * 100
@@ -24,9 +24,17 @@ function calculateCaloriesPerMinute(heartRate, weight) {
   return heartRate * weight * 0.00015
 }
 
-// ────────────────────────────────────────────────────────────────────────────
+// Chave de memória: sessão + atleta. Sem a sessão, uma nova sessão com o mesmo
+// atleta herdava as calorias da anterior.
+const keyOf = (sessionId, athleteId) => `${sessionId ?? 'none'}|${athleteId}`
+
+// Acrescenta a idade da última leitura real (ms). Usado nos reenvios, para a tela
+// não tratar uma leitura antiga como se fosse nova.
+const withAge = (d) => ({ ...d, ageMs: Math.max(0, Date.now() - (d.receivedAt || Date.now())) })
+
+// ────────────────────────────────────────────────────────────────────────────────────────────
 // THROTTLE DE PERSISTÊNCIA NO BANCO
-// ────────────────────────────────────────────────────────────────────────────
+// ────────────────────────────────────────────────────────────────────────────────────────────
 
 const DB_WRITE_INTERVAL_MS = 5000
 const lastDbWrite = new Map()
@@ -41,17 +49,18 @@ function shouldWriteToDb(athleteId) {
   return false
 }
 
-// ────────────────────────────────────────────────────────────────────────────
+// ────────────────────────────────────────────────────────────────────────────────────────────
 // SERVIDOR WEBSOCKET
-// ────────────────────────────────────────────────────────────────────────────
+// ────────────────────────────────────────────────────────────────────────────────────────────
 
 export class HeartRateWebSocketServer {
   constructor(server) {
     this.wss = new WebSocketServer({ server, path: '/ws/heartrate' })
     this.clients = new Set()
-    this.athleteDataCache = new Map()
-    this.calorieAccumulators = new Map()
+    this.athleteDataCache = new Map()      // chave: sessão|atleta
+    this.calorieAccumulators = new Map()   // chave: sessão|atleta
     this.deviceAthleteCache = new Map()
+    this.heardDevices = new Map()          // deviceId -> último sinal ouvido
 
     this.wss.on('connection', (ws) => {
       console.log('[WebSocket] New client connected')
@@ -84,27 +93,33 @@ export class HeartRateWebSocketServer {
     console.log('[WebSocket] Server initialized on path /ws/heartrate')
   }
 
-  // ────────────────────────────────────────────────────────────────────────
+  // ────────────────────────────────────────────────────────────────────────────────────────
   // PIPELINE PRINCIPAL
-  // ────────────────────────────────────────────────────────────────────────
+  // ────────────────────────────────────────────────────────────────────────────────────────
 
   async handleHeartRateData(data) {
     try {
+      const now = Date.now()
+
+      // Registra que o dispositivo foi ouvido (para a lista da sala de espera)
+      this.noteDevice(data.deviceId, data.heartRate, now)
+
       const athlete = await this.resolveAthlete(data.deviceId)
+      this.noteDevice(data.deviceId, data.heartRate, now, athlete || null, true)
       if (!athlete) return
 
       const maxHr  = athlete.hr_max  || 190
       const weight = parseFloat(athlete.weight_kg) || 70
       const zone   = calculateZone(data.heartRate, maxHr)
-      const now    = Date.now()
+      const key    = keyOf(athlete.session_id, athlete.athlete_id)
 
       let calories = 0
-      const acc = this.calorieAccumulators.get(athlete.athlete_id)
+      const acc = this.calorieAccumulators.get(key)
       if (acc) {
         const timeDiffMin = (now - acc.lastUpdate) / 1000 / 60
         calories = acc.total + calculateCaloriesPerMinute(data.heartRate, weight) * timeDiffMin
       }
-      this.calorieAccumulators.set(athlete.athlete_id, { total: calories, lastUpdate: now })
+      this.calorieAccumulators.set(key, { total: calories, lastUpdate: now })
 
       /** @type {AthleteRealtimeData} */
       const athleteData = {
@@ -119,9 +134,10 @@ export class HeartRateWebSocketServer {
         zone,
         maxHeartRate: maxHr,
         timestamp:   data.timestamp,
+        receivedAt:  now,
       }
 
-      this.athleteDataCache.set(athlete.athlete_id, athleteData)
+      this.athleteDataCache.set(key, athleteData)
       this.broadcast({ type: 'heartrate', data: athleteData })
 
       if (shouldWriteToDb(athlete.athlete_id)) {
@@ -134,9 +150,9 @@ export class HeartRateWebSocketServer {
     }
   }
 
-  // ────────────────────────────────────────────────────────────────────────
+  // ────────────────────────────────────────────────────────────────────────────────────────
   // PERSISTÊNCIA + CHECK-IN
-  // ────────────────────────────────────────────────────────────────────────
+  // ────────────────────────────────────────────────────────────────────────────────────────
 
   async persistAndCheckin(athlete, athleteData, zone, calories) {
     const { athlete_id, session_id, sensor_id } = athlete
@@ -161,9 +177,35 @@ export class HeartRateWebSocketServer {
     })
   }
 
-  // ────────────────────────────────────────────────────────────────────────
+  // ────────────────────────────────────────────────────────────────────────────────────────
+  // DISPOSITIVOS OUVIDOS (para a sala de espera)
+  // ────────────────────────────────────────────────────────────────────────────────────────
+
+  noteDevice(deviceId, heartRate, now, athlete, setAthlete = false) {
+    const prev = this.heardDevices.get(deviceId) || { athleteId: null, athleteName: null, sessionId: null }
+    const next = { ...prev, deviceId, heartRate, lastSeen: now }
+    if (setAthlete) {
+      next.athleteId   = athlete ? athlete.athlete_id : null
+      next.athleteName = athlete ? athlete.name : null
+      next.sessionId   = athlete ? (athlete.session_id ?? null) : null
+    }
+    this.heardDevices.set(deviceId, next)
+  }
+
+  getHeardDevices(maxAgeMs = 15000) {
+    const now = Date.now()
+    const out = []
+    this.heardDevices.forEach((d, id) => {
+      const age = now - d.lastSeen
+      if (age > 60000) this.heardDevices.delete(id)
+      else if (age <= maxAgeMs) out.push({ ...d, ageMs: age })
+    })
+    return out
+  }
+
+  // ────────────────────────────────────────────────────────────────────────────────────────
   // CACHE DE RESOLUÇÃO DE ATLETA (TTL 10s)
-  // ────────────────────────────────────────────────────────────────────────
+  // ────────────────────────────────────────────────────────────────────────────────────────
 
   deviceAthleteCache = new Map()
   static ATHLETE_CACHE_TTL_MS = 10_000
@@ -180,9 +222,9 @@ export class HeartRateWebSocketServer {
     return athlete
   }
 
-  // ────────────────────────────────────────────────────────────────────────
+  // ────────────────────────────────────────────────────────────────────────────────────────
   // MENSAGENS DE CLIENTES
-  // ────────────────────────────────────────────────────────────────────────
+  // ────────────────────────────────────────────────────────────────────────────────────────
 
   handleClientMessage(ws, message) {
     if (message.type === 'ping') {
@@ -193,12 +235,20 @@ export class HeartRateWebSocketServer {
       this.sendCurrentDataToClient(ws)
       return
     }
+    if (message.type === 'list_devices') {
+      ws.send(JSON.stringify({ type: 'devices', data: this.getHeardDevices() }))
+      return
+    }
     if (message.type === 'reset_calories') {
       if (message.athleteId) {
-        this.resetCalories(message.athleteId)
+        this.resetCalories(message.athleteId, message.sessionId)
       } else {
-        this.resetAllCalories()
+        this.resetAllCalories(message.sessionId)
       }
+      return
+    }
+    if (message.type === 'athlete_removed') {
+      this.handleAthleteRemoved(message.sessionId, message.athleteId)
       return
     }
     if (message.type === 'session_ended') {
@@ -210,8 +260,32 @@ export class HeartRateWebSocketServer {
     console.log('[WebSocket] Unknown message type:', message.type)
   }
 
+  // Atleta retirado da sessão (Tela 3 ou sala de espera): apaga o que o servidor guardou
+  // dele e avisa as telas, que não precisam esperar o próximo ciclo de consulta.
+  handleAthleteRemoved(sessionId, athleteId) {
+    if (!sessionId || !athleteId) return
+    const key = keyOf(sessionId, athleteId)
+    this.athleteDataCache.delete(key)
+    this.calorieAccumulators.delete(key)
+    this.deviceAthleteCache.forEach((v, deviceId) => {
+      if (v.athlete?.athlete_id === athleteId) this.deviceAthleteCache.delete(deviceId)
+    })
+    this.broadcast({ type: 'athlete_removed', sessionId, athleteId })
+  }
+
   async handleSessionEnded(sessionId, athleteIds) {
     if (!sessionId) return
+
+    // 1. Avisa as telas na hora (Tela 2 mostra "Sessão Encerrada" sem esperar consulta)
+    this.broadcast({ type: 'session_ended', sessionId })
+
+    // 2. Esquece calorias e leituras desta sessão
+    const prefix = `${sessionId}|`
+    Array.from(this.calorieAccumulators.keys()).forEach((k) => { if (k.startsWith(prefix)) this.calorieAccumulators.delete(k) })
+    Array.from(this.athleteDataCache.keys()).forEach((k) => { if (k.startsWith(prefix)) this.athleteDataCache.delete(k) })
+    this.deviceAthleteCache.clear()
+
+    // 3. Agregados no banco
     console.log(`[WebSocket] Session ${sessionId} ended. Updating aggregates for ${athleteIds.length} athletes...`)
     for (const athleteId of athleteIds) {
       try {
@@ -220,16 +294,15 @@ export class HeartRateWebSocketServer {
         console.error(`[WebSocket] Error updating aggregates for ${athleteId}:`, err.message)
       }
     }
-    this.deviceAthleteCache.clear()
     console.log(`[WebSocket] Aggregates updated and athlete cache cleared.`)
   }
 
-  // ────────────────────────────────────────────────────────────────────────
+  // ────────────────────────────────────────────────────────────────────────────────────────
   // BROADCAST + HELPERS
-  // ────────────────────────────────────────────────────────────────────────
+  // ────────────────────────────────────────────────────────────────────────────────────────
 
   sendCurrentDataToClient(ws) {
-    const allData = Array.from(this.athleteDataCache.values())
+    const allData = Array.from(this.athleteDataCache.values()).map(withAge)
     ws.send(JSON.stringify({ type: 'initial_data', data: allData }))
   }
 
@@ -242,30 +315,44 @@ export class HeartRateWebSocketServer {
     })
   }
 
-  resetCalories(athleteId) {
-    this.calorieAccumulators.set(athleteId, { total: 0, lastUpdate: Date.now() })
-    this.deviceAthleteCache.forEach((v, k) => {
-      if (v.athlete?.athlete_id === athleteId) this.deviceAthleteCache.delete(k)
+  // Zera as calorias de um atleta (em todas as sessões, ou só na sessão indicada)
+  resetCalories(athleteId, sessionId) {
+    const suffix = `|${athleteId}`
+    const matches = (k) => k.endsWith(suffix) && (!sessionId || k.startsWith(`${sessionId}|`))
+    const now = Date.now()
+
+    Array.from(this.calorieAccumulators.keys()).forEach((k) => {
+      if (matches(k)) this.calorieAccumulators.set(k, { total: 0, lastUpdate: now })
     })
-    const data = this.athleteDataCache.get(athleteId)
-    if (data) {
-      data.calories = 0
-      this.broadcast({ type: 'heartrate', data })
-    }
+    this.deviceAthleteCache.forEach((v, deviceId) => {
+      if (v.athlete?.athlete_id === athleteId) this.deviceAthleteCache.delete(deviceId)
+    })
+    this.athleteDataCache.forEach((data, k) => {
+      if (matches(k)) {
+        data.calories = 0
+        this.broadcast({ type: 'heartrate', data: withAge(data) })
+      }
+    })
   }
 
-  resetAllCalories() {
-    this.calorieAccumulators.clear()
+  // Zera as calorias de todos (ou só as da sessão indicada)
+  resetAllCalories(sessionId) {
+    const prefix = sessionId ? `${sessionId}|` : null
+    Array.from(this.calorieAccumulators.keys()).forEach((k) => {
+      if (!prefix || k.startsWith(prefix)) this.calorieAccumulators.delete(k)
+    })
     this.deviceAthleteCache.clear()
-    this.athleteDataCache.forEach((data) => { data.calories = 0 })
+    this.athleteDataCache.forEach((data, k) => {
+      if (!prefix || k.startsWith(prefix)) data.calories = 0
+    })
     this.broadcast({
       type: 'reset_all',
-      data: Array.from(this.athleteDataCache.values()),
+      data: Array.from(this.athleteDataCache.values()).map(withAge),
     })
   }
 
   getCurrentData() {
-    return Array.from(this.athleteDataCache.values())
+    return Array.from(this.athleteDataCache.values()).map(withAge)
   }
 }
 
@@ -282,4 +369,6 @@ export class HeartRateWebSocketServer {
  * @property {1|2|3|4|5}  zone
  * @property {number}      maxHeartRate
  * @property {number}      timestamp
+ * @property {number}      receivedAt  - ms (Date.now()) em que o servidor recebeu a leitura
+ * @property {number}      [ageMs]     - idade da leitura, presente só nos reenvios
  */
