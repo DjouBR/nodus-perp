@@ -3,24 +3,25 @@
  *
  * Rota pública — sem autenticação.
  * Valida o token de monitor e retorna os dados necessários para o monitor.html:
- *   - sessionId
- *   - tenantId
- *   - sessionName
- *   - sessionStatus
- *   - scheduledAt  ← novo: usado pelo overlay "Sessão em Breve"
- *   - antServerUrl (ws://)
+ *   - sessionId, tenantId, sessionName, sessionStatus
+ *   - scheduledAt  ← usado pelo overlay "Sessão em Breve"
+ *   - startedAt    ← início real da sessão (só com a sessão ativa); base do cronômetro
+ *   - serverNow    ← hora do servidor, para corrigir diferença de relógio da TV
+ *   - athletes     ← atletas confirmados (check-in) na sessão: { id, name }
+ *   - antServerPort
  *
  * O monitor.html usa esses dados para:
  *   1. Montar a URL do WebSocket filtrando apenas atletas da sessão
  *   2. Exibir o nome da sessão no header
  *   3. Bloquear exibição se o token estiver revogado
  *   4. Exibir countdown se a sessão ainda não iniciou (status scheduled/pending)
+ *   5. Mostrar só os atletas confirmados e acompanhar entradas e saídas (consulta a cada 5 s)
  */
 
 import { NextResponse } from 'next/server'
 import { db } from '@/lib/db'
-import { session_monitor_tokens, training_sessions } from '@/lib/db/schema'
-import { eq, and, gt } from 'drizzle-orm'
+import { session_monitor_tokens, training_sessions, session_athletes, users } from '@/lib/db/schema'
+import { eq, and, gt, asc } from 'drizzle-orm'
 
 export async function GET(req, { params }) {
   const { token } = await params
@@ -85,6 +86,7 @@ export async function GET(req, { params }) {
         name:         training_sessions.name,
         status:       training_sessions.status,
         scheduled_at: training_sessions.scheduled_start,
+        started_at:   training_sessions.start_datetime,
       })
       .from(training_sessions)
       .where(eq(training_sessions.id, row.session_id))
@@ -94,7 +96,20 @@ export async function GET(req, { params }) {
       return NextResponse.json({ error: 'Sessão não encontrada' }, { status: 404 })
     }
 
-    // 3. Retorna dados para o monitor.html
+    // 3. Atletas confirmados (check-in) na sessão
+    const roster = await db
+      .select({ id: users.id, name: users.name })
+      .from(session_athletes)
+      .innerJoin(users, eq(users.id, session_athletes.athlete_id))
+      .where(
+        and(
+          eq(session_athletes.session_id, session.id),
+          eq(session_athletes.checked_in, 1),
+        )
+      )
+      .orderBy(asc(users.name))
+
+    // 4. Retorna dados para o monitor.html
     const antServerPort = process.env.ANT_SERVER_PORT || '3001'
 
     return NextResponse.json({
@@ -103,6 +118,9 @@ export async function GET(req, { params }) {
       sessionName:   session.name,
       sessionStatus: session.status,
       scheduledAt:   session.scheduled_at,
+      startedAt:     session.status === 'active' ? session.started_at : null,
+      serverNow:     new Date().toISOString(),
+      athletes:      roster,
       tenantId:      row.tenant_id,
       antServerPort,
     })

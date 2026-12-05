@@ -8,9 +8,11 @@
  *   - Lê o HTML estático de public/monitor/index.html
  *   - Injeta window.__MONITOR_TOKEN__ = '<token>' antes do </head>
  *   - Aponta o Font Awesome para /monitor/css/all.css (com ou sem barra inicial no HTML)
- *   - Injeta public/monitor/stale.js antes do </body> (card cinza sem sinal)
  *   - Injeta public/monitor/ui.js antes do </body> (botão de tela cheia)
  *   - Serve o HTML diretamente como Response
+ *
+ * O card cinza (sem sinal) agora é decidido dentro do próprio index.html
+ * (updateCard); o antigo stale.js não é mais injetado.
  *
  * IMPORTANTE: Este arquivo deve ser route.js (Route Handler), não page.jsx.
  * Retornar NextResponse de um Server Component (page.jsx) é inválido no
@@ -41,12 +43,8 @@ export async function GET(req, { params }) {
   // Aceita o href com ou sem barra inicial, para não depender da URL da página.
   html = html.replace(/href=(["'])\/?css\/all\.css\1/g, 'href="/monitor/css/all.css"')
 
-  // Card cinza quando o atleta deixa de enviar dados (ver public/monitor/stale.js)
-  // e botão de tela cheia (ver public/monitor/ui.js)
-  html = html.replace(
-    '</body>',
-    '<script src="/monitor/stale.js"></script>\n<script src="/monitor/ui.js"></script>\n</body>'
-  )
+  // Botão de tela cheia (ver public/monitor/ui.js)
+  html = html.replace('</body>', '<script src="/monitor/ui.js"></script>\n</body>')
 
   return new NextResponse(html, {
     headers: { 'Content-Type': 'text/html; charset=utf-8' },

@@ -244,6 +244,17 @@ let soonPollingStarted = false
 // Flag: bloqueia showSessionEnded/showDisconnected enquanto overlay "em breve" estiver ativo
 let sessionSoonActive = false
 
+// Sessão encerrada: para consultas, cronômetro e reconexão
+let sessionEnded = false
+// Diferença entre o relógio do servidor e o desta TV (ms)
+let clockOffset = 0
+// Consulta da lista de confirmados (a cada 5 s)
+let rosterTimer = null
+let rosterSyncPending = false
+
+// Sem leitura por mais que isso, o card fica cinza
+const STALE_MS = 10000
+
 // Máximo de caracteres do nome do atleta no card (evita quebra do cabeçalho em 2 linhas)
 const MAX_NAME_CHARS = 16
 
@@ -376,6 +387,17 @@ function showSessionEnded() {
   el.style.display = 'flex'
 }
 
+// Encerra a tela: para consultas, reconexão e cronômetro (o último valor fica na tela)
+function endSession() {
+  if (sessionEnded) return
+  sessionEnded = true
+  if (rosterTimer) { clearInterval(rosterTimer); rosterTimer = null }
+  if (timerInterval) { clearInterval(timerInterval); timerInterval = null }
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
+  if (ws) { ws.onclose = null; ws.close() }
+  showSessionEnded()
+}
+
 // ── Normaliza data para ISO 8601 com fuso UTC ──────────────────
 // Garante que strings do MySQL ("2026-04-07 21:00:00") sejam
 // interpretadas corretamente em todos os browsers, incluindo Chromium/TV
@@ -439,18 +461,20 @@ function showSessionSoon(sessionName, scheduledAtRaw) {
 // ══════════════════════════════════════════════════════════════
 // WebSocket (protocolo do ant-server: /ws/heartrate)
 //   Servidor → cliente:
-//     { type: 'initial_data', data: [AthleteRealtimeData] }
+//     { type: 'initial_data', data: [AthleteRealtimeData] }   (com ageMs)
 //     { type: 'heartrate',    data: AthleteRealtimeData }
-//     { type: 'reset_all',    data: [AthleteRealtimeData] }
+//     { type: 'reset_all',    data: [AthleteRealtimeData] }   (com ageMs)
+//     { type: 'session_ended', sessionId }
+//     { type: 'athlete_removed', sessionId, athleteId }
 //     { type: 'pong' }
 //   Cliente → servidor: { type: 'ping' | 'request_data' }
 // ══════════════════════════════════════════════════════════════
 let ws = null
 let reconnectTimer = null
 let pingInterval = null
-let tokenPollingStarted = false
 
 function connect() {
+  if (sessionEnded) return
   if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null }
 
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
@@ -460,7 +484,6 @@ function connect() {
   ws.onopen = () => {
     console.log('[WS] Conectado em', wsUrl)
     showConnected()
-    if (!sessionStartTime) startSessionTimer()
     ws.send(JSON.stringify({ type: 'request_data' }))
     if (pingInterval) clearInterval(pingInterval)
     pingInterval = setInterval(() => {
@@ -480,7 +503,7 @@ function connect() {
     console.warn('[WS] Desconectado — tentando reconectar em 3s')
     if (pingInterval) { clearInterval(pingInterval); pingInterval = null }
     showDisconnected()
-    if (!reconnectTimer) reconnectTimer = setTimeout(connect, 3000)
+    if (!reconnectTimer && !sessionEnded) reconnectTimer = setTimeout(connect, 3000)
   }
 
   ws.onerror = (err) => {
@@ -488,22 +511,59 @@ function connect() {
   }
 }
 
-function startTokenPolling() {
-  if (tokenPollingStarted || sessionSoonActive) return
-  tokenPollingStarted = true
+// ══════════════════════════════════════════════════════════════
+// Lista de atletas confirmados (check-in) — vem de GET /api/monitor/[token]
+// ══════════════════════════════════════════════════════════════
+async function syncRoster() {
+  if (sessionEnded || sessionSoonActive) return
+  try {
+    const res  = await fetch(`/api/monitor/${PAGE_TOKEN}`, { cache: 'no-store' })
+    const json = await res.json()
+    const ended = ['ended', 'cancelled', 'finished'].includes(json.sessionStatus)
+    if (!res.ok || !json.ok || ended) {
+      endSession()
+      return
+    }
+    if (json.serverNow) clockOffset = Date.parse(json.serverNow) - Date.now()
+    applyRoster(json.athletes || [])
+  } catch {}
+}
 
-  setInterval(async () => {
-    if (sessionSoonActive) return
-    try {
-      const res  = await fetch(`/api/monitor/${PAGE_TOKEN}`)
-      const json = await res.json()
-      const ended = ['ended', 'cancelled', 'finished'].includes(json.sessionStatus)
-      if (!res.ok || !json.ok || ended) {
-        if (ws) { ws.onclose = null; ws.close() }
-        showSessionEnded()
-      }
-    } catch {}
-  }, 60_000)
+// Chega leitura de um atleta que a tela ainda não conhece: consulta a lista já
+function requestRosterSync() {
+  if (rosterSyncPending) return
+  rosterSyncPending = true
+  setTimeout(() => { rosterSyncPending = false; syncRoster() }, 300)
+}
+
+function newAthleteState(id, name) {
+  return { athleteId: id, name: name || '—', heartRate: 0, calories: 0, zone: 0, maxHeartRate: 190, points: 0, lastSeen: 0 }
+}
+
+// Só ficam na tela os atletas confirmados na sessão
+function applyRoster(list) {
+  const ids = new Set()
+  let changed = false
+  list.forEach(a => {
+    const id = String(a.id)
+    ids.add(id)
+    const st = athletes.get(id)
+    if (!st) {
+      athletes.set(id, newAthleteState(id, a.name))
+      changed = true
+    } else if (a.name && st.name !== a.name) {
+      st.name = a.name
+      updateCard(st)
+    }
+  })
+  Array.from(athletes.keys()).forEach(id => {
+    if (!ids.has(id)) { athletes.delete(id); changed = true }
+  })
+  if (changed) buildGrid()
+}
+
+function removeAthlete(id) {
+  if (athletes.delete(id)) buildGrid()
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -517,7 +577,7 @@ async function boot() {
   }
 
   try {
-    const res  = await fetch(`/api/monitor/${PAGE_TOKEN}`)
+    const res  = await fetch(`/api/monitor/${PAGE_TOKEN}`, { cache: 'no-store' })
     const json = await res.json()
 
     if (!res.ok || !json.ok) {
@@ -542,8 +602,16 @@ async function boot() {
       return
     }
 
+    // Cronômetro: conta desde o início real da sessão (não reinicia com F5)
+    if (json.serverNow) clockOffset = Date.parse(json.serverNow) - Date.now()
+    const startMs = json.startedAt ? Date.parse(json.startedAt) : NaN
+    startSessionTimer(Number.isFinite(startMs) ? startMs : Date.now() + clockOffset)
+
+    applyRoster(json.athletes || [])
     connect()
-    startTokenPolling()
+    rosterTimer = setInterval(syncRoster, 5000)
+    // Reavalia o cinza a cada segundo (o servidor não avisa quando o sinal some)
+    setInterval(refreshCards, 1000)
   } catch (err) {
     console.error('[Boot] Erro ao validar token:', err)
     showDisconnected()
@@ -553,7 +621,7 @@ async function boot() {
 // ══════════════════════════════════════════════════════════════
 // Estado e handlers de mensagens WS
 // ══════════════════════════════════════════════════════════════
-const athletes = new Map()   // athleteId -> estado do atleta
+const athletes = new Map()   // athleteId (string) -> estado do atleta
 
 function handleWsMessage(msg) {
   switch (msg.type) {
@@ -565,7 +633,10 @@ function handleWsMessage(msg) {
       processBatch(msg.data ? [msg.data] : [])
       break
     case 'session_ended':
-      showSessionEnded()
+      if (!msg.sessionId || String(msg.sessionId) === String(SESSION_ID)) endSession()
+      break
+    case 'athlete_removed':
+      if (String(msg.sessionId) === String(SESSION_ID)) removeAthlete(String(msg.athleteId))
       break
     case 'pong':
     default:
@@ -573,46 +644,46 @@ function handleWsMessage(msg) {
   }
 }
 
-// Atualiza o estado local; retorna true se o atleta é novo na sessão
+// Atualiza o estado de um atleta já confirmado; devolve o estado ou null
 function upsertAthlete(a) {
-  if (!a || a.athleteId == null) return false
-  if (String(a.sessionId) !== String(SESSION_ID)) return false
+  if (!a || a.athleteId == null) return null
+  if (String(a.sessionId) !== String(SESSION_ID)) return null
 
-  const now = Date.now()
-  const prev = athletes.get(a.athleteId)
-  const isNew = !prev
-  let points = prev ? prev.points : 0
-
-  if (prev && a.zone && a.heartRate > 0) {
-    const dtMin = Math.min((now - prev.lastSeen) / 60000, 0.1)
-    points += (ZONE_WEIGHT[a.zone] || 0) * dtMin
+  const id = String(a.athleteId)
+  const st = athletes.get(id)
+  if (!st) {
+    // Atleta que a tela ainda não conhece: confere a lista de confirmados
+    requestRosterSync()
+    return null
   }
 
-  athletes.set(a.athleteId, {
-    athleteId:    a.athleteId,
-    name:         a.athleteName || '—',
-    heartRate:    a.heartRate || 0,
-    calories:     a.calories || 0,
-    zone:         a.zone || 0,
-    maxHeartRate: a.maxHeartRate || 190,
-    points,
-    lastSeen:     now,
-  })
-  return isNew
+  const ageMs  = Number(a.ageMs) || 0          // reenvio do servidor: idade real da leitura
+  const seenAt = Date.now() - ageMs
+
+  // Calorias e nome sempre acompanham o servidor (inclui zerar calorias)
+  st.calories = a.calories || 0
+  if (a.athleteName) st.name = a.athleteName
+
+  // Leitura mais velha do que a que a tela já tem: não mexe em FC, zona e hora
+  if (seenAt + 1500 < st.lastSeen) return st
+
+  if (st.lastSeen > 0 && ageMs < 2000 && a.zone && a.heartRate > 0) {
+    const dtMin = Math.min((seenAt - st.lastSeen) / 60000, 0.1)
+    if (dtMin > 0) st.points += (ZONE_WEIGHT[a.zone] || 0) * dtMin
+  }
+
+  st.heartRate    = a.heartRate || 0
+  st.zone         = a.zone || 0
+  st.maxHeartRate = a.maxHeartRate || 190
+  st.lastSeen     = seenAt
+  return st
 }
 
 function processBatch(list) {
-  let hasNew = false
-  list.forEach(a => { if (upsertAthlete(a)) hasNew = true })
-
-  if (hasNew) {
-    buildGrid()
-  } else {
-    list.forEach(a => {
-      const st = athletes.get(a.athleteId)
-      if (st) updateCard(st)
-    })
-  }
+  list.forEach(a => {
+    const st = upsertAthlete(a)
+    if (st) updateCard(st)
+  })
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -621,11 +692,20 @@ function processBatch(list) {
 function buildGrid() {
   const list = Array.from(athletes.values()).sort((x, y) => x.name.localeCompare(y.name, 'pt-BR'))
   const n = list.length
-  if (n === 0) return
-
-  const { colunas, linhas, gap, templateKey } = getGridConfig(n)
   const area   = document.getElementById('cardsArea')
   const header = document.getElementById('mainHeader')
+
+  if (n === 0) {
+    area.style.height = ''
+    area.style.padding = ''
+    area.style.gap = ''
+    area.style.gridTemplateColumns = '1fr'
+    area.style.gridTemplateRows = ''
+    area.innerHTML = '<div id="waitingMsg">Aguardando atletas confirmados…</div>'
+    return
+  }
+
+  const { colunas, linhas, gap, templateKey } = getGridConfig(n)
 
   // A área dos cards ocupa exatamente o espaço abaixo do cabeçalho, sem rolagem
   const alturaArea = Math.max(0, window.innerHeight - header.offsetHeight)
@@ -650,9 +730,13 @@ function setText(card, selector, value) {
   card.querySelectorAll(selector).forEach(el => { el.textContent = value })
 }
 
+// Cinza: sem leitura há mais de STALE_MS, ou FC zero, ou ainda sem nenhuma leitura.
+// É decidido aqui, no mesmo lugar que pinta o card pela zona.
 function updateCard(st) {
   const card = document.getElementById(`card-${st.athleteId}`)
   if (!card) return
+
+  const stale = !st.heartRate || !st.lastSeen || (Date.now() - st.lastSeen) > STALE_MS
 
   const pct = st.maxHeartRate > 0
     ? Math.max(0, Math.min(100, Math.round((st.heartRate / st.maxHeartRate) * 100)))
@@ -666,11 +750,12 @@ function updateCard(st) {
   setText(card, '[data-points]',    Math.round(st.points))
   setText(card, '[data-percent]',   pct)
 
-  const colorClass = ZONE_TO_COLOR_CLASS[st.zone] || 'w3-grey'
+  card.classList.toggle('is-stale', stale)
+  const colorClass = stale ? 'w3-grey' : (ZONE_TO_COLOR_CLASS[st.zone] || 'w3-grey')
   card.style.backgroundColor = COLOR_MAPPING_OPACITY[colorClass]
 
   const dash = `${pct},100`
-  const stroke = ZONE_STROKE[st.zone] || '#616161'
+  const stroke = stale ? '#9e9e9e' : (ZONE_STROKE[st.zone] || '#616161')
   card.querySelectorAll('.circle, .circle-progress').forEach(el => {
     el.setAttribute('stroke-dasharray', dash)
   })
@@ -678,6 +763,15 @@ function updateCard(st) {
     el.style.stroke = stroke
   })
 }
+
+function refreshCards() {
+  if (sessionEnded) return
+  athletes.forEach(updateCard)
+}
+
+// Ao voltar para a aba, reavalia na hora (timers de aba escondida são atrasados pelo navegador)
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshCards() })
+window.addEventListener('focus', refreshCards)
 
 // Recalcula a área dos cards ao redimensionar a janela
 let resizeTimer = null
@@ -687,19 +781,21 @@ window.addEventListener('resize', () => {
 })
 
 // ══════════════════════════════════════════════════════════════
-// Timer de sessão
+// Timer de sessão (desde o início real da sessão; para ao encerrar)
 // ══════════════════════════════════════════════════════════════
-function startSessionTimer(startedAt) {
-  sessionStartTime = startedAt ? new Date(startedAt) : new Date()
+function startSessionTimer(startMs) {
+  sessionStartTime = new Date(startMs)
   if (timerInterval) clearInterval(timerInterval)
-  timerInterval = setInterval(() => {
-    const elapsed = Math.max(0, Math.floor((Date.now() - sessionStartTime.getTime()) / 1000))
+  const tick = () => {
+    const elapsed = Math.max(0, Math.floor((Date.now() + clockOffset - sessionStartTime.getTime()) / 1000))
     const h = Math.floor(elapsed / 3600)
     const m = Math.floor((elapsed % 3600) / 60)
     const s = elapsed % 60
     document.getElementById('sessionTimer').textContent =
       `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`
-  }, 1000)
+  }
+  tick()
+  timerInterval = setInterval(tick, 1000)
 }
 
 // ══════════════════════════════════════════════════════════════
