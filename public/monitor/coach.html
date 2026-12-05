@@ -185,10 +185,33 @@ var ini = function (n) { return (n || '?').trim().charAt(0).toUpperCase() }
 // ── Estado ──────────────────────────────────────────────────────
 var athletes = new Map()
 var session = null, tmin = 2, tmax = 4, layoutDirty = true, timerStart = 0
+var clockOff = 0, lastLoadAt = 0, loadT = null
+// Texto de data do servidor -> milissegundos (sem fuso = UTC, como o /start grava)
+function parseDt(raw) {
+  if (!raw) return 0
+  var s = String(raw)
+  var t = Date.parse(s.indexOf('T') >= 0 ? s : s.replace(' ', 'T') + 'Z')
+  return isNaN(t) ? 0 : t
+}
 function newState(id) {
   return { id: id, rawId: null, name: 'Atleta ' + id, avatar: null, hrMax: 190, hrRest: 60, female: false, checkedIn: false,
-    fromApi: false, apiName: false, removed: false,
+    fromApi: false, apiName: false, removed: false, removedAt: 0, removeDone: false, apiCi: null,
     hr: 0, cal: 0, zone: 0, lastSeen: 0, lastT: 0, trimp: 0, pts: 0, tzSec: 0, win: [], series: [], lastSample: 0 }
+}
+// Atleta readicionado (walk-in) depois de removido: volta com estado zerado
+function revive(s) {
+  var f = newState(s.id)
+  f.rawId = s.rawId; f.fromApi = true; f.apiName = true; f.name = s.name; f.avatar = s.avatar
+  f.hrMax = s.hrMax; f.hrRest = s.hrRest; f.female = s.female; f.checkedIn = true; f.apiCi = true
+  athletes.set(s.id, f)
+  layoutDirty = true
+  return f
+}
+function markRemoved(id) {
+  var s = athletes.get(id)
+  if (!s || s.removed) return
+  s.removed = true; s.removedAt = Date.now(); s.removeDone = true; s.checkedIn = false
+  layoutDirty = true
 }
 
 // ── Métricas calculadas no navegador (estimativas ao vivo) ──────
@@ -305,9 +328,12 @@ function setStatus() {
   $('bRst').hidden = done
 }
 function loadSession() {
+  lastLoadAt = Date.now()
   return fetch('/api/sessions/' + SESSION_ID, { cache: 'no-store' }).then(function (r) {
     if (r.status === 401) { location.href = '/login'; return null }
     if (!r.ok) { $('stt').textContent = 'ERRO AO CARREGAR'; return null }
+    var d = Date.parse(r.headers.get('Date') || '')
+    if (d) clockOff = d - Date.now()
     return r.json()
   }).then(function (j) {
     if (!j) return
@@ -317,13 +343,21 @@ function loadSession() {
     $('ttl').textContent = 'NODUS — ' + (session.name || 'Sessão')
     document.title = 'NODUS — ' + (session.name || 'Monitor do Treinador')
     setStatus()
-    if (sessActive() && !timerStart) timerStart = Date.now()
+    // Cronômetro: início real gravado pelo PUT /start; sem ele, conta desde agora
+    var st0 = parseDt(session.start_datetime)
+    if (st0 && (sessActive() || session.status === 'finished')) timerStart = st0
+    else if (sessActive() && !timerStart) timerStart = Date.now() + clockOff
+    var seen = {}
     ;(j.athletes || []).forEach(function (a) {
       var id = String(a.athlete_id)
+      seen[id] = true
       var s = athletes.get(id)
       if (!s) { s = newState(id); athletes.set(id, s); layoutDirty = true }
       var ci = !!Number(a.checked_in)
+      // Readicionado pelo walk-in depois de removido (e passada a janela do recheck)
+      if (s.removed && s.removeDone && ci && Date.now() - s.removedAt > 15000) s = revive(s)
       if (s.checkedIn !== ci || s.name !== a.name) layoutDirty = true
+      s.apiCi = ci
       if (s.rawId == null) s.rawId = a.athlete_id
       s.fromApi = true
       s.name = a.name || s.name
@@ -334,7 +368,16 @@ function loadSession() {
       s.checkedIn = ci
       s.apiName = true
     })
+    // Quem saiu da lista da sessão deixa de aparecer
+    athletes.forEach(function (s, id) {
+      if (s.fromApi && !seen[id] && s.checkedIn) { s.checkedIn = false; layoutDirty = true }
+    })
   }).catch(function () { $('stt').textContent = 'SEM CONEXÃO' })
+}
+// Atleta novo ou ainda não confirmado transmitindo: confere a lista já (no máximo a cada 3 s)
+function loadSoon() {
+  if (loadT || Date.now() - lastLoadAt < 3000) return
+  loadT = setTimeout(function () { loadT = null; loadSession() }, 300)
 }
 
 // ── Ingestão dos dados do ant-server ────────────────────────────
@@ -343,32 +386,40 @@ function ingest(a) {
   if (String(a.sessionId) !== String(SESSION_ID)) return
   var id = String(a.athleteId)
   var s = athletes.get(id)
-  if (!s) { s = newState(id); athletes.set(id, s); layoutDirty = true }
+  if (!s) { s = newState(id); athletes.set(id, s); layoutDirty = true; loadSoon() }
+  else if (!s.checkedIn && !s.removed) loadSoon()
   if (s.removed) return
   s.rawId = a.athleteId
   if (a.athleteName && !s.apiName) s.name = a.athleteName
   if (a.maxHeartRate) s.hrMax = Number(a.maxHeartRate)
   var now = Date.now()
+  var age = Number(a.ageMs) || 0          // reenvio do servidor: idade real da leitura
+  var seen = now - age
   var hr = Number(a.heartRate) || 0
+  s.cal = Number(a.calories) || 0         // calorias sempre acompanham o servidor
+  if (seen + 1500 < s.lastSeen) return    // leitura mais velha do que a que já temos
   s.hr = hr
-  s.cal = Number(a.calories) || 0
   s.zone = Number(a.zone) || 0
   if (hr > 0) {
-    var dt = s.lastT ? Math.min((now - s.lastT) / 1000, 5) : 0
-    var rel = (hr - s.hrRest) / ((s.hrMax || 190) - s.hrRest)
-    if (rel > 0 && dt > 0) {
-      var inc = (dt / 60) * rel * Math.exp((s.female ? 1.67 : 1.92) * rel)
-      s.trimp += inc
-      s.win.push([now, inc])
+    if (age < 2000) {
+      var dt = s.lastT ? Math.min((now - s.lastT) / 1000, 5) : 0
+      var rel = (hr - s.hrRest) / ((s.hrMax || 190) - s.hrRest)
+      if (rel > 0 && dt > 0) {
+        var inc = (dt / 60) * rel * Math.exp((s.female ? 1.67 : 1.92) * rel)
+        s.trimp += inc
+        s.win.push([now, inc])
+      }
+      if (s.zone >= 1) s.pts += (ZW[s.zone] || 0) * dt / 60
+      if (s.zone >= tmin && s.zone <= tmax) s.tzSec += dt
+      if (now - s.lastSample >= 5000) {
+        s.series.push([now, hr]); s.lastSample = now
+        if (s.series.length > 2200) s.series.shift()
+      }
+      s.lastSeen = now
+      s.lastT = now
+    } else {
+      s.lastSeen = seen                     // leitura antiga reenviada: só marca a hora real
     }
-    if (s.zone >= 1) s.pts += (ZW[s.zone] || 0) * dt / 60
-    if (s.zone >= tmin && s.zone <= tmax) s.tzSec += dt
-    if (now - s.lastSample >= 5000) {
-      s.series.push([now, hr]); s.lastSample = now
-      if (s.series.length > 2200) s.series.shift()
-    }
-    s.lastSeen = now
-    s.lastT = now
   } else {
     s.lastT = 0
   }
@@ -376,7 +427,7 @@ function ingest(a) {
 
 // ── Layout ──────────────────────────────────────────────────────
 function visible() {
-  return Array.from(athletes.values()).filter(function (s) { return !s.removed && (s.checkedIn || s.lastSeen) })
+  return Array.from(athletes.values()).filter(function (s) { return !s.removed && s.checkedIn })
     .sort(function (a, b) { return a.name.localeCompare(b.name, 'pt-BR') })
 }
 function gridCfg(n) {
@@ -483,9 +534,17 @@ function updateAll() {
   al.hidden = !parts.length
   al.className = 'alr' + (lost ? ' bad' : '')
   al.innerHTML = parts.length ? "<i class='fa-solid fa-triangle-exclamation'></i> " + parts.join(' · ') : ''
-  if (timerStart && sessActive()) {
-    var e = Math.floor((now - timerStart) / 1000)
-    $('tmr').textContent = pad(Math.floor(e / 3600)) + ':' + pad(Math.floor(e % 3600 / 60)) + ':' + pad(e % 60)
+  if (timerStart) {
+    var tEnd = 0
+    if (sessActive()) tEnd = now + clockOff
+    else if (session && session.status === 'finished') {
+      var eT = parseDt(session.end_datetime)
+      if (eT > timerStart && eT <= now + clockOff + 60000) tEnd = eT
+    }
+    if (tEnd) {
+      var e = Math.max(0, Math.floor((tEnd - timerStart) / 1000))
+      $('tmr').textContent = pad(Math.floor(e / 3600)) + ':' + pad(Math.floor(e % 3600 / 60)) + ':' + pad(e % 60)
+    }
   }
 }
 function tick() { if (layoutDirty) buildStage(); else updateAll() }
@@ -514,7 +573,8 @@ function connect() {
       var m = JSON.parse(e.data)
       if (m.type === 'initial_data' || m.type === 'reset_all') (m.data || []).forEach(ingest)
       else if (m.type === 'heartrate' && m.data) ingest(m.data)
-      else if (m.type === 'session_ended') loadSession()
+      else if (m.type === 'session_ended') { if (!m.sessionId || String(m.sessionId) === String(SESSION_ID)) loadSession() }
+      else if (m.type === 'athlete_removed') { if (String(m.sessionId) === String(SESSION_ID)) markRemoved(String(m.athleteId)) }
       sched()
     } catch (err) { console.error('[WS]', err) }
   }
@@ -534,7 +594,7 @@ function openMenu(btn, id) {
 function resetCal(id) {
   var s = athletes.get(id)
   if (!s) return
-  if (!sendWs({ type: 'reset_calories', athleteId: s.rawId != null ? s.rawId : id })) return
+  if (!sendWs({ type: 'reset_calories', athleteId: s.rawId != null ? s.rawId : id, sessionId: SESSION_ID })) return
   s.cal = 0
   toast('Calorias de ' + s.name + ' zeradas')
 }
@@ -550,6 +610,8 @@ function removeAthlete(id) {
   if (!s) return
   var aid = s.rawId != null ? s.rawId : id
   s.removed = true
+  s.removedAt = Date.now()
+  s.removeDone = false
   layoutDirty = true
   tick()
   if (!s.fromApi) { toast(s.name + ' removido da tela'); return }
@@ -557,6 +619,9 @@ function removeAthlete(id) {
     .then(function () { return s.checkedIn ? api('PUT', '/api/sessions/' + SESSION_ID + '/checkin-staff', { athleteId: aid }) : null })
     .then(function () {
       s.checkedIn = false
+      s.removeDone = true
+      // Avisa o ant-server: apaga o cache do atleta e avisa as outras telas
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'athlete_removed', sessionId: SESSION_ID, athleteId: aid }))
       toast(s.name + ' removido da sessão')
       setTimeout(function () { recheckRemoved(s, aid) }, 12000)
     })
@@ -628,10 +693,11 @@ $('cfmNo').addEventListener('click', function () { answer(false) })
 $('sumX').addEventListener('click', function () { $('sum').hidden = true })
 $('bEnd').addEventListener('click', finishSession)
 $('bRst').addEventListener('click', function () {
-  ask('Zerar calorias', 'Zera as calorias acumuladas de todos os atletas no ant-server. TRIMP e pontos não são alterados.', 'Zerar calorias', false).then(function (ok) {
-    if (ok && sendWs({ type: 'reset_calories' })) toast('Calorias zeradas')
+  ask('Zerar calorias', 'Zera as calorias acumuladas de todos os atletas desta sessão no ant-server. TRIMP e pontos não são alterados.', 'Zerar calorias', false).then(function (ok) {
+    if (ok && sendWs({ type: 'reset_calories', sessionId: SESSION_ID })) toast('Calorias zeradas')
   })
 })
+
 
 // ── Diálogo de configuração ─────────────────────────────────────
 function renderCfg() {
@@ -685,9 +751,10 @@ $('bFs').addEventListener('click', function () {
   else document.documentElement.requestFullscreen()
 })
 
+
 // ── Boot ────────────────────────────────────────────────────────
 setInterval(tick, 1000)
-setInterval(loadSession, 30000)
+setInterval(loadSession, 5000)
 window.addEventListener('resize', function () { if (mode() === 'cards') layoutDirty = true })
 setWs(false)
 loadSession().then(function () { buildStage(); connect() })

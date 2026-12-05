@@ -10,8 +10,11 @@
  *   2. Gera o token de monitor (POST /api/sessions/[id]/token) para obter o link da Tela 2
  *   3. Staff confirma presenças e vincula o sensor ANT+ digitando o ID do frequencímetro
  *      (PUT /api/sessions/[id]/assign-sensor — valida se o ID já está em uso)
+ *      O painel "Sensores detectados sem atleta" mostra os IDs que o ant-server está ouvindo
+ *      e que ainda não estão vinculados (mensagem list_devices do WebSocket)
  *   4. Clica em "Iniciar Sessão" → PUT /api/sessions/[id]/start
- *   5. Botões abrem Tela 2 (monitor atletas) e Tela 3 (monitor treinador) em nova aba
+ *   5. Com a sessão ativa, "Encerrar Sessão" → PUT /api/sessions/[id]/finish
+ *   6. Botões abrem Tela 2 (monitor atletas) e Tela 3 (monitor treinador) em nova aba
  */
 
 import { useState, useEffect, useCallback } from 'react'
@@ -333,6 +336,10 @@ export default function LobbyView({ sessionId }) {
   const [antOk,      setAntOk]      = useState(null)   // null=verificando, true/false
   const [starting,   setStarting]   = useState(false)
   const [started,    setStarted]    = useState(false)
+  const [finishing,  setFinishing]  = useState(false)
+  const [finished,   setFinished]   = useState(false)
+  const [finishOpen, setFinishOpen] = useState(false)
+  const [devices,    setDevices]    = useState([])     // sensores ouvidos pelo ant-server
   const [snack,      setSnack]      = useState({ open: false, msg: '', severity: 'info' })
   const [walkInOpen, setWalkInOpen] = useState(false)
 
@@ -348,6 +355,7 @@ export default function LobbyView({ sessionId }) {
         const list = data.athletes ?? []
         setAthletes(list)
         if (data.session?.status === 'active') setStarted(true)
+        if (data.session?.status === 'finished') setFinished(true)
 
         try {
           const r = await fetch(`/api/sessions/${sessionId}/assign-sensor`)
@@ -379,6 +387,44 @@ export default function LobbyView({ sessionId }) {
     check()
     const iv = setInterval(check, 10_000)
     return () => clearInterval(iv)
+  }, [])
+
+  // ── Sensores que o ant-server está ouvindo (WebSocket, a cada 3 s) ──
+  useEffect(() => {
+    let ws = null
+    let retry = null
+    let poll = null
+    let closed = false
+
+    const connect = () => {
+      const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
+      ws = new WebSocket(`${proto}://${window.location.hostname}:3001/ws/heartrate`)
+      ws.onopen = () => {
+        ws.send(JSON.stringify({ type: 'list_devices' }))
+        poll = setInterval(() => {
+          if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'list_devices' }))
+        }, 3000)
+      }
+      ws.onmessage = (e) => {
+        try {
+          const m = JSON.parse(e.data)
+          if (m.type === 'devices') setDevices(Array.isArray(m.data) ? m.data : [])
+        } catch {}
+      }
+      ws.onclose = () => {
+        clearInterval(poll)
+        setDevices([])
+        if (!closed) retry = setTimeout(connect, 3000)
+      }
+    }
+
+    connect()
+    return () => {
+      closed = true
+      clearTimeout(retry)
+      clearInterval(poll)
+      if (ws) ws.close()
+    }
   }, [])
 
   // ── Atualiza atleta localmente após ação ──
@@ -415,13 +461,44 @@ export default function LobbyView({ sessionId }) {
     }
   }
 
+  // ── Encerrar Sessão ──
+  const handleFinish = async () => {
+    setFinishing(true)
+    try {
+      const res = await fetch(`/api/sessions/${sessionId}/finish`, { method: 'PUT' })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok) {
+        setFinished(true)
+        setStarted(false)
+        setFinishOpen(false)
+        showSnack('Sessão encerrada', 'success')
+      } else {
+        showSnack(data.error ?? 'Erro ao encerrar sessão', 'error')
+      }
+    } catch {
+      showSnack('Erro de rede ao encerrar sessão', 'error')
+    } finally {
+      setFinishing(false)
+    }
+  }
+
   const checkedCount  = athletes.filter(a => a.checked_in).length
   const totalAthletes = athletes.length
+
+  // Sensores ouvidos que não estão vinculados a ninguém (nem nesta tela, que pode estar mais nova que o servidor)
+  const unlinkedDevices = devices.filter(d =>
+    !d.athleteId && !athletes.some(a => String(a.sensor_serial) === String(d.deviceId))
+  )
 
   // ── Copiar link do monitor ──
   const copyMonitorUrl = () => {
     navigator.clipboard.writeText(monitorUrl)
     showSnack('Link copiado!', 'success')
+  }
+
+  const copyDeviceId = (id) => {
+    navigator.clipboard.writeText(String(id))
+    showSnack(`ID ${id} copiado`, 'success')
   }
 
   if (!session) {
@@ -496,6 +573,39 @@ export default function LobbyView({ sessionId }) {
         </Alert>
       )}
 
+      {/* ── SENSORES DETECTADOS SEM ATLETA ── */}
+      {!finished && (
+        <Card variant="outlined" sx={{ mb: 3 }}>
+          <CardContent sx={{ py: '12px !important' }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: unlinkedDevices.length ? 1 : 0 }}>
+              <Icon icon="radar" style={{ fontSize: 20 }} />
+              <Typography variant="subtitle2" fontWeight={600}>
+                Sensores detectados sem atleta
+              </Typography>
+            </Box>
+            {unlinkedDevices.length > 0 ? (
+              <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                {unlinkedDevices.map(d => (
+                  <Tooltip key={d.deviceId} title="Copiar o ID para colar no campo do atleta">
+                    <Chip
+                      icon={<Icon icon="heart-rate-monitor" />}
+                      label={`ID ${d.deviceId}${d.heartRate ? ` · ${d.heartRate} bpm` : ''}`}
+                      color="warning"
+                      variant="outlined"
+                      onClick={() => copyDeviceId(d.deviceId)}
+                    />
+                  </Tooltip>
+                ))}
+              </Box>
+            ) : (
+              <Typography variant="caption" color="text.secondary">
+                Nenhum sensor sem vínculo sendo ouvido agora.
+              </Typography>
+            )}
+          </CardContent>
+        </Card>
+      )}
+
       {/* ── LISTA DE ATLETAS ── */}
       <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 2, flexWrap: 'wrap', gap: 1 }}>
         <Typography variant="h6" fontWeight={600}>
@@ -544,22 +654,58 @@ export default function LobbyView({ sessionId }) {
           Monitor Treinador
         </Button>
 
+        {/* Botão: Encerrar Sessão (só com a sessão ativa) */}
+        {started && !finished && (
+          <Button
+            variant="outlined"
+            color="error"
+            startIcon={<Icon icon="player-stop" />}
+            onClick={() => setFinishOpen(true)}
+            disabled={finishing}
+          >
+            Encerrar Sessão
+          </Button>
+        )}
+
         {/* Botão: Iniciar Sessão */}
         <Button
           variant="contained"
-          color={started ? 'success' : 'primary'}
+          color={started || finished ? 'success' : 'primary'}
           size="large"
           startIcon={
             starting
               ? <CircularProgress size={18} color="inherit" />
-              : <Icon icon={started ? 'circle-check' : 'player-play'} />
+              : <Icon icon={started || finished ? 'circle-check' : 'player-play'} />
           }
           onClick={handleStart}
-          disabled={starting || started}
+          disabled={starting || started || finished}
         >
-          {started ? 'Sessão Ativa' : 'Iniciar Sessão'}
+          {finished ? 'Sessão Encerrada' : started ? 'Sessão Ativa' : 'Iniciar Sessão'}
         </Button>
       </Box>
+
+      {/* ── CONFIRMAR ENCERRAMENTO ── */}
+      <Dialog open={finishOpen} onClose={() => !finishing && setFinishOpen(false)} maxWidth="xs" fullWidth>
+        <DialogTitle>Encerrar sessão</DialogTitle>
+        <DialogContent dividers>
+          <Typography variant="body2">
+            Isso encerra a sessão para todos. A Tela 2 passa a mostrar Sessão Encerrada e o TRIMP,
+            os pontos e as calorias finais são gravados. Não dá para desfazer.
+          </Typography>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setFinishOpen(false)} color="inherit" disabled={finishing}>Cancelar</Button>
+          <Button
+            onClick={handleFinish}
+            color="error"
+            variant="contained"
+            disabled={finishing}
+            startIcon={finishing ? <CircularProgress size={16} color="inherit" /> : null}
+          >
+            Encerrar sessão
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       {/* ── MODAL WALK-IN ── */}
       <WalkInModal
