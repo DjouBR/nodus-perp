@@ -133,8 +133,11 @@ export async function PUT(req, { params }) {
       )
     )
 
+    // Fim real da sessão em UTC, no mesmo formato que o PUT /start usa para o início.
+    // (NOW() gravava a hora local do MySQL e a Tela 3 lia o fim 3 h adiantado.)
+    const endUtc = new Date().toISOString().slice(0, 19).replace('T', ' ')
     await pool.query(
-      `UPDATE training_sessions SET status='finished', end_datetime=NOW() WHERE id=?`, [id]
+      `UPDATE training_sessions SET status='finished', end_datetime=? WHERE id=?`, [endUtc, id]
     )
 
     // ── Revoga token de monitor (Tela 2 exibirá "Sessão Encerrada") ──

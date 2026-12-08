@@ -9,6 +9,7 @@
  *   window.__ANT_PORT__   — porta do ant-server (WebSocket)
  *   href do Font Awesome apontando para /monitor/css/all.css
  *   <script src="/monitor/coach-chart.js"> — gráfico de FC por atleta (etapa C)
+ *   <script src="/monitor/coach-summary.js"> — resumo ao encerrar a sessão por outra tela
  *   <script src="/monitor/ui.js"> — ícones de tela cheia e de configuração
  *
  * Os dados da sessão e dos atletas vêm de GET /api/sessions/[id], que já aplica
@@ -58,7 +59,7 @@ export async function GET(req, { params }) {
 
   html = html.replace(
     '</body>',
-    '<script src="/monitor/coach-chart.js"></script>\n<script src="/monitor/ui.js"></script>\n</body>'
+    '<script src="/monitor/coach-chart.js"></script>\n<script src="/monitor/coach-summary.js"></script>\n<script src="/monitor/ui.js"></script>\n</body>'
   )
 
   return new NextResponse(html, {

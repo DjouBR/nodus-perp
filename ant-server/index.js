@@ -15,6 +15,8 @@
  *     GET  /ant/status          — status do serviço + dispositivos
  *     POST /ant/reset           — reseta calorias de todos os atletas
  *     POST /session/ended       — notifica encerramento de sessão (chamado pelo /api/sessions/[id]/finish)
+ *     POST /athlete/removed     — notifica que o check-in de um atleta foi desfeito
+ *                                 (chamado pelo /api/sessions/[id]/checkin-staff)
  *
  * Variáveis de ambiente necessárias (mesmas do NODUS):
  *   DATABASE_URL=mysql://user:pass@host:3306/nodus_db
@@ -126,6 +128,28 @@ const server = http.createServer((req, res) => {
     return
   }
 
+  // ── POST /athlete/removed ─────────────────────────────────────────────
+  // Chamado pelo /api/sessions/[id]/checkin-staff quando o check-in é desfeito.
+  // Apaga o cache de resolução e as calorias do atleta nessa sessão e avisa as telas
+  // (athlete_removed). Sem isso, o cache de 10 s ainda ligava o atleta à sessão e o
+  // autoCheckin refazia o check-in.
+  if (req.method === 'POST' && url === '/athlete/removed') {
+    readBody(req).then(body => {
+      const { sessionId, athleteId } = body
+
+      if (!sessionId || !athleteId) {
+        respondJson(res, 400, { error: 'sessionId e athleteId são obrigatórios' })
+        return
+      }
+
+      wsServer.handleAthleteRemoved(sessionId, athleteId)
+      respondJson(res, 200, { success: true })
+    }).catch(() => {
+      respondJson(res, 400, { error: 'Invalid JSON body' })
+    })
+    return
+  }
+
   // 404
   respondJson(res, 404, { error: 'Not found' })
 })
@@ -134,7 +158,7 @@ const server = http.createServer((req, res) => {
 // WEBSOCKET SERVER
 // ───────────────────────────────────────────────────────────────
 
-// Instanciado aqui para ter acesso ao resetAllCalories() e handleSessionEnded() nas rotas REST
+// Instanciado aqui para ter acesso ao resetAllCalories(), handleSessionEnded() e handleAthleteRemoved() nas rotas REST
 const wsServer = new HeartRateWebSocketServer(server)
 
 // ───────────────────────────────────────────────────────────────
@@ -255,6 +279,7 @@ async function main() {
     console.log(`   Start ANT    : POST http://localhost:${PORT}/ant/start`)
     console.log(`   Stop ANT     : POST http://localhost:${PORT}/ant/stop`)
     console.log(`   Session Ended: POST http://localhost:${PORT}/session/ended`)
+    console.log(`   Athlete Removed: POST http://localhost:${PORT}/athlete/removed`)
   })
 
   // 4. Registra periodicamente sensores novos (cadastrados depois do start, ex.: pelo Lobby)

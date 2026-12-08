@@ -6,18 +6,19 @@
  * Usada em: src/app/(dashboard)/sessions/[id]/lobby/page.jsx
  *
  * Fluxo:
- *   1. Carrega dados da sessão + lista de atletas (GET /api/sessions/[id])
+ *   1. Carrega dados da sessão + lista de atletas (GET /api/sessions/[id]) e repete a consulta
+ *      a cada 4 s, para refletir check-ins, sensores e remoções feitos em outras telas
  *   2. Gera o token de monitor (POST /api/sessions/[id]/token) para obter o link da Tela 2
  *   3. Staff confirma presenças e vincula o sensor ANT+ digitando o ID do frequencímetro
  *      (PUT /api/sessions/[id]/assign-sensor — valida se o ID já está em uso)
  *      O painel "Sensores detectados sem atleta" mostra os IDs que o ant-server está ouvindo
- *      e que ainda não estão vinculados (mensagem list_devices do WebSocket)
+ *      e que ainda não estão ligados a um atleta de sessão (mensagem list_devices do WebSocket)
  *   4. Clica em "Iniciar Sessão" → PUT /api/sessions/[id]/start
  *   5. Com a sessão ativa, "Encerrar Sessão" → PUT /api/sessions/[id]/finish
  *   6. Botões abrem Tela 2 (monitor atletas) e Tela 3 (monitor treinador) em nova aba
  */
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   Card, CardContent,
   Button, Chip, CircularProgress,
@@ -340,32 +341,59 @@ export default function LobbyView({ sessionId }) {
   const [finished,   setFinished]   = useState(false)
   const [finishOpen, setFinishOpen] = useState(false)
   const [devices,    setDevices]    = useState([])     // sensores ouvidos pelo ant-server
+  const [wsOn,       setWsOn]       = useState(false)  // conexão com o ant-server (lista de sensores)
   const [snack,      setSnack]      = useState({ open: false, msg: '', severity: 'info' })
   const [walkInOpen, setWalkInOpen] = useState(false)
 
+  // Hora da última ação feita nesta tela: a consulta automática não sobrescreve nos 2,5 s seguintes
+  const lastActionRef = useRef(0)
+  const markAction = () => { lastActionRef.current = Date.now() }
+
   const showSnack = (msg, severity = 'info') => setSnack({ open: true, msg, severity })
 
-  // ── Carrega dados da sessão + IDs dos sensores já vinculados ──
-  useEffect(() => {
+  // ── Carrega a sessão + atletas + IDs dos sensores vinculados (e repete a cada 4 s) ──
+  const refresh = useCallback(async (initial = false) => {
     if (!sessionId) return
-    fetch(`/api/sessions/${sessionId}`)
-      .then(r => r.json())
-      .then(async data => {
-        setSession(data.session ?? data)
-        const list = data.athletes ?? []
-        setAthletes(list)
-        if (data.session?.status === 'active') setStarted(true)
-        if (data.session?.status === 'finished') setFinished(true)
+    try {
+      const res  = await fetch(`/api/sessions/${sessionId}`, { cache: 'no-store' })
+      const data = await res.json()
+      if (!res.ok) {
+        if (initial) showSnack(data.error ?? 'Erro ao carregar sessão', 'error')
+        return
+      }
 
-        try {
-          const r = await fetch(`/api/sessions/${sessionId}/assign-sensor`)
-          const s = await r.json()
-          const map = s.sensors ?? {}
-          setAthletes(list.map(a => ({ ...a, sensor_serial: map[a.athlete_id] ?? null })))
-        } catch {}
+      let map = {}
+      try {
+        const r2 = await fetch(`/api/sessions/${sessionId}/assign-sensor`, { cache: 'no-store' })
+        const s  = await r2.json()
+        map = s.sensors ?? {}
+      } catch {}
+
+      // Acabou de agir nesta tela: deixa a próxima consulta trazer o estado já gravado
+      if (!initial && Date.now() - lastActionRef.current < 2500) return
+
+      const st = data.session?.status
+      setSession(data.session ?? data)
+      setStarted(st === 'active')
+      setFinished(st === 'finished')
+      setAthletes(prev => {
+        const walkIns = new Set(prev.filter(a => a.walk_in).map(a => a.athlete_id))
+        return (data.athletes ?? []).map(a => ({
+          ...a,
+          walk_in:       walkIns.has(a.athlete_id) ? true : undefined,
+          sensor_serial: map[a.athlete_id] ?? null,
+        }))
       })
-      .catch(() => showSnack('Erro ao carregar sessão', 'error'))
+    } catch {
+      if (initial) showSnack('Erro ao carregar sessão', 'error')
+    }
   }, [sessionId])
+
+  useEffect(() => {
+    refresh(true)
+    const iv = setInterval(() => { if (!document.hidden) refresh(false) }, 4000)
+    return () => clearInterval(iv)
+  }, [refresh])
 
   // ── Gera token de monitor ao montar o Lobby ──
   useEffect(() => {
@@ -400,6 +428,7 @@ export default function LobbyView({ sessionId }) {
       const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
       ws = new WebSocket(`${proto}://${window.location.hostname}:3001/ws/heartrate`)
       ws.onopen = () => {
+        setWsOn(true)
         ws.send(JSON.stringify({ type: 'list_devices' }))
         poll = setInterval(() => {
           if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'list_devices' }))
@@ -413,6 +442,7 @@ export default function LobbyView({ sessionId }) {
       }
       ws.onclose = () => {
         clearInterval(poll)
+        setWsOn(false)
         setDevices([])
         if (!closed) retry = setTimeout(connect, 3000)
       }
@@ -429,6 +459,7 @@ export default function LobbyView({ sessionId }) {
 
   // ── Atualiza atleta localmente após ação ──
   const handleAthleteUpdate = useCallback((athleteId, patch) => {
+    lastActionRef.current = Date.now()
     setAthletes(prev =>
       prev.map(a => a.athlete_id === athleteId ? { ...a, ...patch } : a)
     )
@@ -436,7 +467,8 @@ export default function LobbyView({ sessionId }) {
 
   // ── Adiciona walk-in à lista local ──
   const handleWalkInAdded = useCallback((newAthlete) => {
-    setAthletes(prev => [...prev, newAthlete])
+    lastActionRef.current = Date.now()
+    setAthletes(prev => [...prev.filter(a => a.athlete_id !== newAthlete.athlete_id), newAthlete])
   }, [])
 
   // ── Iniciar Sessão ──
@@ -451,6 +483,7 @@ export default function LobbyView({ sessionId }) {
       const res = await fetch(`/api/sessions/${sessionId}/start`, { method: 'PUT' })
       const data = await res.json()
       if (res.ok) {
+        markAction()
         setStarted(true)
         showSnack('Sessão iniciada!', 'success')
       } else {
@@ -468,6 +501,7 @@ export default function LobbyView({ sessionId }) {
       const res = await fetch(`/api/sessions/${sessionId}/finish`, { method: 'PUT' })
       const data = await res.json().catch(() => ({}))
       if (res.ok) {
+        markAction()
         setFinished(true)
         setStarted(false)
         setFinishOpen(false)
@@ -485,9 +519,11 @@ export default function LobbyView({ sessionId }) {
   const checkedCount  = athletes.filter(a => a.checked_in).length
   const totalAthletes = athletes.length
 
-  // Sensores ouvidos que não estão vinculados a ninguém (nem nesta tela, que pode estar mais nova que o servidor)
+  // Sensores ouvidos que não estão ligados a um atleta de sessão. O ant-server também resolve
+  // pelo vínculo antigo (sensors.athlete_id, sem sessão); esse não conta como vínculo aqui.
+  // Também esconde o que já está vinculado nesta tela (que pode estar mais nova que o servidor).
   const unlinkedDevices = devices.filter(d =>
-    !d.athleteId && !athletes.some(a => String(a.sensor_serial) === String(d.deviceId))
+    !d.sessionId && !athletes.some(a => String(a.sensor_serial) === String(d.deviceId))
   )
 
   // ── Copiar link do monitor ──
@@ -510,7 +546,7 @@ export default function LobbyView({ sessionId }) {
   }
 
   return (
-    <Box sx={{ p: { xs: 2, md: 4 }, maxWidth: 900, mx: 'auto' }}>
+    <Box sx={{ p: { xs: 2, md: 4 }, width: '100%' }}>
 
       {/* ── HEADER DA SESSÃO ── */}
       <Card sx={{ mb: 3 }}>
@@ -577,10 +613,15 @@ export default function LobbyView({ sessionId }) {
       {!finished && (
         <Card variant="outlined" sx={{ mb: 3 }}>
           <CardContent sx={{ py: '12px !important' }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: unlinkedDevices.length ? 1 : 0 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: unlinkedDevices.length ? 1 : 0 }}>
               <Icon icon="radar" style={{ fontSize: 20 }} />
               <Typography variant="subtitle2" fontWeight={600}>
                 Sensores detectados sem atleta
+              </Typography>
+              <Typography variant="caption" color="text.secondary">
+                {wsOn
+                  ? `${devices.length} sensor${devices.length !== 1 ? 'es' : ''} sendo ouvido${devices.length !== 1 ? 's' : ''} pelo ant-server`
+                  : 'sem conexão com o ant-server (porta 3001)'}
               </Typography>
             </Box>
             {unlinkedDevices.length > 0 ? (
@@ -599,7 +640,7 @@ export default function LobbyView({ sessionId }) {
               </Box>
             ) : (
               <Typography variant="caption" color="text.secondary">
-                Nenhum sensor sem vínculo sendo ouvido agora.
+                {wsOn ? 'Nenhum sensor sem vínculo sendo ouvido agora.' : 'A lista volta quando a conexão voltar.'}
               </Typography>
             )}
           </CardContent>
@@ -630,7 +671,7 @@ export default function LobbyView({ sessionId }) {
       ) : (
         <Grid container spacing={2}>
           {athletes.map(athlete => (
-            <Grid item xs={12} sm={6} key={athlete.athlete_id}>
+            <Grid item xs={12} md={6} xl={4} key={athlete.athlete_id}>
               <AthleteCard
                 athlete={athlete}
                 sessionId={sessionId}
