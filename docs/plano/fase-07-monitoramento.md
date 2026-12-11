@@ -1,6 +1,6 @@
 # FASE 7 — Monitoramento ANT+ em Tempo Real
 
-> Última atualização: 05/12/2026 — Etapas 7.1 a 7.5 concluídas. A rodada de 05/12/2026 (etapa 7.6) está **commitada e ainda não testada**: ant-server (`1fb4370`), Tela 2 (`e113509`), Tela 3 e sala de espera (`1c95cdc`).
+> Última atualização: 10/12/2026 — Etapas 7.1 a 7.5 concluídas. A etapa 7.6 (estado entre sessões e telas ao vivo) foi commitada em 05, 07 e 10/12/2026. O responsável relatou em 10/12 que os problemas da rodada de 07/12 foram resolvidos, exceto a lista de sensores sem atleta, corrigida no commit desta data e ainda **não testada**.
 
 Pipeline: sensor ANT+ → `ant-server` (porta 3001) → WebSocket `/ws/heartrate` → Tela 2 (TV) e Tela 3 (treinador); gravação em `session_hr_series` a cada 5 s.
 
@@ -8,9 +8,9 @@ Pipeline: sensor ANT+ → `ant-server` (porta 3001) → WebSocket `/ws/heartrate
 
 | Tela | Rota | Acesso | Arquivos |
 |---|---|---|---|
-| 1 — Lobby | `/sessions/[id]/lobby` | staff | `src/views/sessions/lobby/LobbyView.jsx` |
+| 1 — Lobby (sala de espera) | `/sessions/[id]/lobby` | staff | `src/views/sessions/lobby/LobbyView.jsx` |
 | 2 — Monitor dos atletas (TV) | `/monitor/[token]` | público, por token | `public/monitor/index.html` + `ui.js` (o `stale.js` foi descontinuado em 05/12/2026) |
-| 3 — Monitor do treinador | `/sessions/[id]/monitor` | `tenant_admin`, `coach`, `academy_coach` | `public/monitor/coach.html` + `coach-chart.js` + `ui.js` |
+| 3 — Monitor do treinador | `/sessions/[id]/monitor` | `tenant_admin`, `coach`, `academy_coach` | `public/monitor/coach.html` + `coach-chart.js` + `coach-summary.js` + `ui.js` |
 
 ## Etapas
 
@@ -18,7 +18,7 @@ Pipeline: sensor ANT+ → `ant-server` (porta 3001) → WebSocket `/ws/heartrate
 - `ant-server/antService.js`: Continuous Scanning Mode, 42+ dispositivos.
 - `ant-server/websocketServer.js`: resolve atleta e sessão por `DeviceId`, cache de 10 s, zonas de FC, calorias em memória, broadcast `heartrate`.
 - `ant-server/db.js`: consultas MySQL diretas (`resolveAthleteByDeviceId`, `autoCheckin`, `insertHrSeries`, `updateSessionAthleteAggregates`, `getAllActiveSensors`).
-- `ant-server/index.js`: HTTP + WebSocket; REST mínima `/health`, `/ant/*`.
+- `ant-server/index.js`: HTTP + WebSocket; REST mínima `/health`, `/ant/*`, `/session/ended`, `/athlete/removed`.
 
 ### ✅ 7.2 — Persistência de FC (27/03/2026)
 - Tabela `session_hr_series`; throttle de 5 s por atleta; `autoCheckin` ao detectar FC em sessão ativa.
@@ -67,20 +67,15 @@ Tudo o que o plano original pedia para a 7.5 está entregue: tela autenticada, E
 - Calcula, por atleta com check-in, FC média, máxima e mínima, calorias, TRIMP Banister, TRIMP Edwards e pontos (`Z1×1,0 + Z2×1,5 + Z3×2,5 + Z4×4,0 + Z5×3,0` por minuto), grava em `session_athletes`, marca a sessão como `finished`, revoga o token do monitor e avisa o ant-server.
 - Roles: `tenant_admin`, `coach`, `academy_coach`.
 - **Correção `3c37eb0` (27/11/2026):** a consulta pedia `ap.hr_resting`, coluna que não existe (o nome é `hr_rest`), e a rota respondia 500 antes de gravar qualquer coisa. Também reconhece gênero `F` no TRIMP e devolve erros em JSON. Confirmado funcionando pelo responsável.
+- **Correção `1f5e318` (07/12/2026):** `end_datetime` passou a ser gravado em UTC, como o `/start` grava o início (antes era `NOW()`, hora local do MySQL, 3 h de diferença para a Tela 3).
 
-### 🔶 7.6 — Estado entre sessões e telas ao vivo (05/12/2026, commitada, NÃO testada)
+### 🔶 7.6 — Estado entre sessões e telas ao vivo (05, 07 e 10/12/2026)
+
+#### Rodada de 05/12/2026 (`1fb4370`, `e113509`, `1c95cdc`, documentação `8808729`)
 
 Origem: testes do responsável em sessão nova, com os mesmos 4 sensores ligados e o `ant-server` sem reiniciar.
 
-**O que o responsável observou (testes dele)**
-- Cards novos começaram com as calorias acumuladas da sessão anterior.
-- Um walk-in só apareceu na Tela 3 depois de atualizar a página; o card dele começou em 0 kcal, diferente dos demais.
-- Ao remover um atleta pela Tela 3, o card sumiu; depois de atualizar, a sala de espera mostrou sem sensor e com check-in cinza. Recheck-in e reatribuição do sensor atualizaram a Tela 2 na hora, mas a Tela 3 só depois do refresh.
-- Tela 2 repintava o card cinza com a cor antiga (zona 5, vermelho) ao voltar para a aba.
-- Sessão encerrada levava cerca de 10 s para aparecer na Tela 2; alguns cards ficavam coloridos antes de ficarem cinza.
-- Atleta sem dispositivo e sem check-in não aparece; depois do check-in aparecia na Tela 3 só após atualizar.
-
-**Causas e correções**
+**Problemas observados e correções**
 
 | Problema | Causa | Correção (commit) |
 |---|---|---|
@@ -94,36 +89,68 @@ Origem: testes do responsável em sessão nova, com os mesmos 4 sensores ligados
 | Cronômetros reiniciavam no F5 | A Tela 3 contava desde a abertura da tela; a Tela 2 também | As duas contam desde `training_sessions.start_datetime`, que o `PUT /start` grava com a hora real (UTC) (`e113509`, `1c95cdc`) |
 | Zerar kcal atingia outras sessões | `reset_calories` sem `sessionId` zerava tudo | Tela 3 envia o `sessionId`; o ant-server aceita o campo opcional (`1fb4370`, `1c95cdc`) |
 
-**Novidades**
-- **Sala de espera (`1c95cdc`):** botão **Encerrar Sessão** (confirmação, `PUT /finish`) e painel **Sensores detectados sem atleta**, atualizado a cada 3 s pela mensagem `list_devices`. Clicar no ID copia o número para colar no campo do atleta.
-- **Tela 3 (`1c95cdc`):** mensagens `session_ended` e `athlete_removed` tratadas; só aparece quem está confirmado.
-- **Tela 2 (`e113509`):** `/api/monitor/[token]` passou a devolver `athletes`, `startedAt` e `serverNow`.
+**Novidades da rodada:** botão Encerrar Sessão e painel Sensores detectados sem atleta na sala de espera (`1c95cdc`); `/api/monitor/[token]` passou a devolver `athletes`, `startedAt` e `serverNow` (`e113509`).
 
-**Mensagens do ant-server (WebSocket)**
-- Servidor → cliente: `initial_data`, `heartrate`, `reset_all` (com `ageMs` nos reenvios), `session_ended { sessionId }`, `athlete_removed { sessionId, athleteId }`, `devices { data }`, `pong`.
-- Cliente → servidor: `ping`, `request_data`, `list_devices`, `reset_calories { athleteId?, sessionId? }`, `athlete_removed { sessionId, athleteId }`, `session_ended { sessionId, athleteIds }`.
+#### Rodada de 07/12/2026 (`1f5e318`)
 
-**O que testar (nada abaixo foi testado ainda)**
-1. Reiniciar o `ant-server` e recarregar as Telas 2 e 3.
-2. Sessão nova com os mesmos sensores: as calorias devem começar em 0 para todos, inclusive walk-in.
-3. Walk-in sem sensor aparece na Tela 3 em até 5 s e cinza na Tela 2; ao atribuir um sensor ligado, os dados chegam sem F5.
-4. Remover atleta pela Tela 3: sai das Telas 2 e 3, a sala de espera mostra sem sensor e sem check-in, e ele não volta sozinho. Readicionar pelo walk-in deve funcionar (a Tela 3 só o aceita de volta mais de 15 s depois da remoção, e um recheck automático roda aos 12 s).
-5. Trocar de aba na Tela 2 por mais de 10 s e voltar: card sem sinal continua cinza.
-6. Encerrar pela Tela 3 e pela sala de espera: a Tela 2 mostra Sessão Encerrada em poucos segundos, sem cards coloridos antes.
-7. F5 nas Telas 2 e 3: o cronômetro continua do mesmo ponto. Em sessão encerrada, conferir se a Tela 3 mostra a duração (depende de `end_datetime` ser gravado com a hora real do encerramento; se não for, o cronômetro fica em 00:00:00).
-8. Zerar kcal na Tela 3 não deve mexer em outra sessão aberta ao mesmo tempo.
-9. Painel de sensores sem atleta: ligar um sensor sem vínculo e ver o ID aparecer; vincular e ver sumir.
-10. Botão Encerrar Sessão da sala de espera: aparece só com a sessão ativa, pede confirmação e encerra a sessão para as Telas 2 e 3.
+**O que o responsável observou**
+1. A lista de sensores sem atleta da sala de espera ficou vazia, embora o terminal do ant-server mostrasse leituras.
+2. Remover o atleta pela Tela 3 funcionava; desfazer o check-in pela sala de espera nem sempre tirava os cards, e às vezes os cards voltavam depois de algum tempo, com o check-in refeito ao atualizar.
+3. Ao desfazer e refazer o check-in pela sala de espera, as calorias continuavam de onde pararam. Pela Tela 3 começavam do zero.
+4. Cronômetro igual nas duas telas e continuando após F5: corrigido.
+5. Pedidos: a sala de espera deveria atualizar sozinha, o resumo deveria aparecer na Tela 3 quando a sessão fosse encerrada pela sala de espera, e o layout da sala de espera deveria usar toda a largura.
+
+**Causas e correções**
+
+| Problema | Causa | Correção |
+|---|---|---|
+| Check-in que voltava e cards que não saíam | Desfazer o check-in na sala de espera não avisava o ant-server. O cache de resolução (10 s) mantinha o atleta ligado à sessão e o próximo ciclo de gravação (5 s) rodava o `autoCheckin`, que refaz o check-in. Dependia de a gravação cair nessa janela, por isso não havia padrão | `checkin-staff` avisa `POST /athlete/removed` do ant-server ao desfazer o check-in; o servidor apaga cache e calorias e avisa as telas |
+| Calorias continuando | O acumulador de calorias do ant-server não era apagado ao desfazer o check-in | Mesmo aviso `athlete_removed` apaga o acumulador. O vínculo do sensor não é desfeito ao desfazer o check-in (decisão: o sensor continua vinculado para o recheck) |
+| Sala de espera não atualizava | Só carregava no início | Consulta automática a cada 4 s (check-ins, sensores, status); pausa com a aba oculta; não sobrescreve uma ação feita nos últimos 2,5 s |
+| Resumo ausente na Tela 3 | Quem encerrava pela sala de espera não dava ao monitor do treinador o resumo, que só aparecia ao encerrar pela própria Tela 3 | `GET /api/sessions/[id]/summary` e `public/monitor/coach-summary.js` (injetado na Tela 3): ao ver a sessão passar de ativa para encerrada, mostra o mesmo modal |
+| Layout estreito | Largura máxima fixa de 900 px na sala de espera | Usa toda a largura; atletas em 1, 2 ou 3 colunas |
+| Cronômetro de sessão encerrada | `end_datetime` gravado com `NOW()` (hora local do MySQL) | Grava em UTC no `/finish` |
+
+#### Rodada de 10/12/2026 (`6585fb7`, `8520418` e o commit desta data)
+
+**Relato do responsável (10/12):** todos os problemas da rodada de 07/12 foram solucionados, exceto a lista de sensores sem atleta. O painel dizia 5 sensores ouvidos e nenhum sem vínculo, enquanto 4 dos 5 atletas da sala de espera estavam sem sensor (IDs 102 a 105 ouvidos). Foi um relato geral, não um teste item a item.
+
+**Causa:** o painel escondia todo sensor que o ant-server ligasse a algum atleta de alguma sessão. A consulta no MySQL Workbench mostrou os sensores 102 a 105 com check-in em três sessões antigas ainda `active`: `d3259ab0…` (teste sinal card), `55a6e2ad…` (teste card cinza) e `289ed0a0…` (teste tela 2 e 3 com monitores avulso; só o 102). O ant-server resolve o sensor para a sessão ativa e, por isso, o painel o tratava como vinculado. Essas sessões também recebiam os dados dos sensores. O responsável vai encerrá-las manualmente.
+
+**Correções**
+- `LobbyView.jsx`: o painel mostra todo sensor ouvido que não está vinculado a um atleta desta sessão. Sensor ligado a outra sessão aparece em cinza, com o texto em uso em outra sessão; sensor livre aparece em amarelo; clicar copia o ID.
+- `antService.js` (`6585fb7`) e `websocketServer.js` (`8520418`): sensor ouvido que não está cadastrado chama `onDeviceHeard` e entra na lista `list_devices`. Nenhum dado dele é calculado, gravado nem enviado às telas de monitoramento.
+
+**Sensor cadastrado x apenas ouvido (comportamento do ant-server)**
+- O receptor ouve **todo** frequencímetro ANT+ ao alcance. Um ID novo aparece no terminal como New device detected.
+- **Monitorado:** `DeviceId` igual a `sensors.serial` de um sensor ativo. Os dados seguem para calorias, zonas, gravação e telas. O ant-server registra os sensores do banco no início e a cada 15 s.
+- **Apenas ouvido:** qualquer outro. Antes de 10/12/2026 era ignorado em silêncio; agora aparece na lista da sala de espera.
+- Seriais não numéricos (por exemplo `ANT0001`) são ignorados no registro; o log pede para trocar pelo DeviceId real.
+
+**Aluno avulso com frequencímetro próprio**
+1. Ao ligar o sensor, o ID aparece no terminal e, depois do commit de 10/12, no painel da sala de espera (amarelo).
+2. Não precisa cadastrar antes: digitar o ID no campo do atleta chama `assign-sensor`, que cadastra o sensor se for novo. Clicar no ID do painel copia o número.
+3. Em até 15 s o ant-server passa a monitorar o ID e os dados chegam às telas.
+4. Só funciona com frequencímetro que transmita ANT+. Modelos só com Bluetooth não aparecem.
+
+**O que falta testar nesta rodada (nada foi testado ainda)**
+1. Reiniciar o ant-server e a sala de espera.
+2. Com as três sessões antigas ainda ativas: os IDs 102 a 105 aparecem em cinza com em uso em outra sessão.
+3. Depois de encerrar as sessões antigas (e reiniciar o ant-server se o cache atrapalhar): os IDs aparecem em amarelo; clicar copia; digitar o ID no atleta vincula e o chip some do painel.
+4. Ligar um frequencímetro que não está no banco: o ID aparece em amarelo no painel; vinculá-lo a um atleta; os dados chegam às Telas 2 e 3 em até cerca de 15 s.
+5. Confirmar que a Tela 3 mostra o resumo ao encerrar pela sala de espera e que o cronômetro da sessão encerrada não fica em 00:00:00 (o `end_datetime` agora é UTC; sessões anteriores continuam com o valor antigo).
 
 **Limites conhecidos**
+- Desfazer o check-in pela sala de espera e refazê-lo logo em seguida: a Tela 3 só aceita o atleta de volta cerca de 15 s depois da remoção; a Tela 2 volta em até 5 s.
+- O resumo pode demorar até 4 s para aparecer na Tela 3 (consulta a cada 4 s).
+- Sessões esquecidas como `active` continuam recebendo dados e prendendo sensores até serem encerradas.
 - A Tela 2 depende do ant-server novo; sem reiniciá-lo, ela funciona, mas trata reenvios como leitura nova.
-- A lista de confirmados (id e nome) sai na rota pública por token, a mesma informação que a Tela 2 já mostrava.
-- Remoção seguida de readição em menos de 12 s: o recheck pode desfazer o check-in de novo.
 - Atleta que transmite sem check-in fica fora da Tela 3 até a próxima consulta (em geral até 5 s).
 - Os cálculos de TRIMP, pontos e calorias não foram alterados; aguardam o documento de fórmulas do responsável.
 
-### 🔲 Pendência da 7.6
+### 🔲 Pendências da 7.6
 - Atleta que aparece sem inscrição (walk-in automático): decisão de produto ainda aberta. Hoje, atleta sem inscrição fica fora das telas até ser adicionado pelo walk-in.
+- Sessões esquecidas como `active`: decidir se haverá aviso ou encerramento automático (por exemplo, ao passar do horário agendado ou de muitas horas sem leitura).
 - Depois dos testes acima, a Fase 7 pode ser fechada e o plano segue para a Fase 8 (Prescrição de Treino).
 
 ## Catálogo de variáveis da Tela 3
@@ -159,17 +186,21 @@ Os ícones e as cores seguem a primeira linha do esboço `teste-monitor-prof2.ht
 | TRIMP ao vivo | Usa a mesma fórmula do `/finish` (sem o fator 0,64 da fórmula original de Banister) para o número da tela bater com o do fechamento. Revisar nos dois lugares |
 | FC de repouso | A coluna de `athlete_profiles` é `hr_rest`. O `/finish` usava `hr_resting` e falhava (corrigido em `3c37eb0`). Sem valor, o cálculo usa 60 bpm |
 | Gênero | `users.gender` guarda `M`, `F` ou `other`. Qualquer comparação deve usar `/^f/i` |
-| Horários da sessão | `scheduled_start` e `scheduled_end` guardam a agenda. `start_datetime` é sobrescrito com a hora real pelo `PUT /start` (valor UTC); `end_datetime` deveria ser sobrescrito no encerramento (a confirmar). O `GET /api/sessions/[id]` devolve as datas em ISO |
+| Horários da sessão | `scheduled_start` e `scheduled_end` guardam a agenda. `start_datetime` é sobrescrito com a hora real pelo `PUT /start` (UTC); `end_datetime` é gravado em UTC pelo `PUT /finish` desde 07/12/2026 (antes: `NOW()` local). O `GET /api/sessions/[id]` devolve as datas em ISO |
 | Cronômetros das Telas 2 e 3 | Desde 05/12/2026 contam a partir de `start_datetime` e não reiniciam com F5. A Tela 3 corrige o relógio do computador pelo cabeçalho `Date` da resposta; a Tela 2, por `serverNow` |
 | Gráfico de FC, eixo X | Mostra o tempo decorrido desde a primeira amostra do atleta, porque os `datetime` do MySQL chegam sem fuso e deslocados em 3 h. Melhoria na issue #6 |
 | Gráfico de FC, 5000 amostras | A consulta usa `ORDER BY timestamp ASC LIMIT 5000` e devolve as mais antigas; sessões longas travam o gráfico. Issue #6 |
-| Sessão ativa por horas | Se a sessão não é encerrada, o ant-server continua gravando nela enquanto os sensores transmitirem (visto em 01/12/2026). As amostras são gravadas com o id da sessão, então sessões diferentes não se misturam. O responsável fará mais testes antes de abrir issue |
+| Sessão ativa por horas | Se a sessão não é encerrada, o ant-server continua gravando nela enquanto os sensores transmitirem (visto em 01/12/2026) e ela segura os sensores: em 10/12/2026 três sessões antigas ativas esconderam os sensores 102 a 105 do painel da sala de espera. As amostras são gravadas com o id da sessão, então sessões diferentes não se misturam |
+| Desfazer check-in | Não desvincula o sensor (o recheck reaproveita o mesmo sensor). O ant-server esquece cache e calorias do atleta nessa sessão por meio de `POST /athlete/removed` |
+| `autoCheckin` | `UPDATE ... WHERE checked_in = 0`: refaz o check-in de quem ainda está em cache no ant-server. Por isso o cache precisa ser apagado ao desfazer o check-in |
+| Painel de sensores | Lista o que o ant-server ouve (`list_devices`) menos o que está vinculado a um atleta desta sessão. `sessionId` preenchido = ligado a outra sessão aberta (cinza); nulo = livre (amarelo) |
 | Painel do gráfico | Os cards laterais leem os elementos `[data-v]` dentro de `[data-aid]` da Tela 3. O `coach.html` regravado em 05/12/2026 manteve esses atributos |
-| `ui.js` | Solução rápida: um script injetado ajusta ícones e tela cheia sem reescrever `index.html` e `coach.html`. Os dois foram regravados em 05/12/2026 sem mover essas linhas; o script continua necessário |
+| `ui.js` | Solução rápida: um script injetado ajusta ícones e tela cheia sem reescrever `index.html` e `coach.html`. O script continua necessário |
+| `coach-summary.js` | Script independente injetado na Tela 3 (como o `coach-chart.js`). Usa os ids `#sum` e `#sumB` do `coach.html`; se mudarem, o script precisa acompanhar |
 | `stale.js` | Descontinuado em 05/12/2026: a regra do cinza está em `updateCard` do `index.html`. O arquivo virou só um aviso e pode ser apagado |
 | Font Awesome | O CSS e as fontes ficam em `public/monitor/css` e pasta de fontes ao lado. Essas pastas não estão no repositório. As rotas das Telas 2 e 3 apontam o `href` para `/monitor/css/all.css` |
 | Zerar calorias | `reset_calories` sem `athleteId` zera todos os atletas; com `sessionId` zera só os da sessão. A Tela 3 passou a enviar o `sessionId` em 05/12/2026 |
-| Reenvio de leituras | O ant-server reenvia a última leitura de cada atleta ao conectar e em `reset_all`. Desde 05/12/2026 o reenvio traz `ageMs` e as telas usam a hora real. Issue #4 aguarda teste |
+| Reenvio de leituras | O ant-server reenvia a última leitura de cada atleta ao conectar e em `reset_all`. Desde 05/12/2026 o reenvio traz `ageMs` e as telas usam a hora real. Issue #4 aguarda confirmação |
 | Atleta removido | Marcado como fora da Tela 3 até o walk-in; o ant-server apaga o cache dele. Atleta removido pode ser readicionado pelo walk-in |
 | Confirmado sem transmissão | Aparece cinza na Tela 2, igual à Tela 3 |
 | Recepcionista | Não inicia nem encerra sessão por enquanto. As permissões futuras dependem da configuração do dono da academia (Fase 13). Não implementar antes |
@@ -179,17 +210,17 @@ Os ícones e as cores seguem a primeira linha do esboço `teste-monitor-prof2.ht
 
 ## Pendências da Fase 7
 
-- [ ] Testar a rodada de 05/12/2026 (lista "O que testar" na etapa 7.6).
+- [ ] Testar a rodada de 10/12/2026 (lista "O que falta testar" na etapa 7.6).
+- [ ] Confirmar com mais testes o que o responsável relatou em 10/12 (check-in, calorias, atualização automática, resumo na Tela 3, layout) e, então, fechar a issue #4.
 - [ ] Confirmar onde ficam `css/all.css` e as fontes no computador do responsável e decidir se entram no Git (verificar a licença do Font Awesome antes). Sem isso, o deploy fica sem ícones.
 - [ ] Testar o painel lateral do gráfico.
 - [ ] Mais testes do gráfico de FC (atletas ao vivo, vários atletas abertos em sequência, sessão encerrada).
 - [ ] Decidir o walk-in automático (atleta sem inscrição).
+- [ ] Decidir o que fazer com sessões esquecidas como `active` (aviso ou encerramento automático).
 - [ ] Issue #6: gráfico de FC (eixo de tempo, 5000 amostras, séries extras com botões).
 - [ ] Issue #5: cards Ativos, Inativos e Com sensor da tela de atletas.
-- [ ] Issue #4: fechar depois do teste da rodada de 05/12/2026.
 - [ ] Issue #3: ID do sensor no cadastro do atleta e inventário de sensores da academia.
-- [ ] Sessão ativa por horas: o responsável fará mais testes e decidirá se abre issue.
-- [ ] Conferir as fórmulas e os dados da Tela 3 (TRIMP, TRIMP/min, HRR, deriva, tempo nas zonas alvo) contra os valores gravados pelo `/finish`, usando o documento de fórmulas do responsável.
+- [ ] Conferir as fórmulas e os dados da Tela 3 (TRIMP, TRIMP/min, HRR, deriva, tempo nas zonas alvo) contra os valores gravados pelo `/finish`, usando o documento de fórmulas do responsável (será anexado na conversa e depois gravado em `docs/plano/`).
 - [ ] Fontes de dados para EPOC, MI, ML, PSE e VFC.
 - [ ] Salvar a configuração da Tela 3 no banco, por usuário.
 - [ ] Mover `ui.js` para dentro dos HTML e trocar o `href` do Font Awesome direto neles.

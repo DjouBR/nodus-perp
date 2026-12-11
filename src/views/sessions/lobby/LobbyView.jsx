@@ -12,7 +12,8 @@
  *   3. Staff confirma presenças e vincula o sensor ANT+ digitando o ID do frequencímetro
  *      (PUT /api/sessions/[id]/assign-sensor — valida se o ID já está em uso)
  *      O painel "Sensores detectados sem atleta" mostra os IDs que o ant-server está ouvindo
- *      e que ainda não estão ligados a um atleta de sessão (mensagem list_devices do WebSocket)
+ *      e que não estão vinculados a um atleta DESTA sessão (mensagem list_devices do WebSocket).
+ *      Sensor ligado a um atleta de outra sessão ainda aberta aparece em cinza.
  *   4. Clica em "Iniciar Sessão" → PUT /api/sessions/[id]/start
  *   5. Com a sessão ativa, "Encerrar Sessão" → PUT /api/sessions/[id]/finish
  *   6. Botões abrem Tela 2 (monitor atletas) e Tela 3 (monitor treinador) em nova aba
@@ -519,11 +520,13 @@ export default function LobbyView({ sessionId }) {
   const checkedCount  = athletes.filter(a => a.checked_in).length
   const totalAthletes = athletes.length
 
-  // Sensores ouvidos que não estão ligados a um atleta de sessão. O ant-server também resolve
-  // pelo vínculo antigo (sensors.athlete_id, sem sessão); esse não conta como vínculo aqui.
-  // Também esconde o que já está vinculado nesta tela (que pode estar mais nova que o servidor).
-  const unlinkedDevices = devices.filter(d =>
-    !d.sessionId && !athletes.some(a => String(a.sensor_serial) === String(d.deviceId))
+  // Sensores ouvidos que NÃO estão vinculados a um atleta desta sessão.
+  // - sessionId do servidor diferente desta sessão (ou nulo) e sem vínculo nesta tela → entra na lista
+  // - sessionId preenchido = o ant-server liga o sensor a um atleta de OUTRA sessão ainda aberta
+  //   (aparece em cinza); sessionId nulo = sensor livre (aparece em amarelo)
+  const freeDevices = devices.filter(d =>
+    String(d.sessionId) !== String(sessionId) &&
+    !athletes.some(a => String(a.sensor_serial) === String(d.deviceId))
   )
 
   // ── Copiar link do monitor ──
@@ -613,7 +616,7 @@ export default function LobbyView({ sessionId }) {
       {!finished && (
         <Card variant="outlined" sx={{ mb: 3 }}>
           <CardContent sx={{ py: '12px !important' }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: unlinkedDevices.length ? 1 : 0 }}>
+            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, flexWrap: 'wrap', mb: freeDevices.length ? 1 : 0 }}>
               <Icon icon="radar" style={{ fontSize: 20 }} />
               <Typography variant="subtitle2" fontWeight={600}>
                 Sensores detectados sem atleta
@@ -624,19 +627,27 @@ export default function LobbyView({ sessionId }) {
                   : 'sem conexão com o ant-server (porta 3001)'}
               </Typography>
             </Box>
-            {unlinkedDevices.length > 0 ? (
+            {freeDevices.length > 0 ? (
               <Box sx={{ display: 'flex', gap: 1, flexWrap: 'wrap' }}>
-                {unlinkedDevices.map(d => (
-                  <Tooltip key={d.deviceId} title="Copiar o ID para colar no campo do atleta">
-                    <Chip
-                      icon={<Icon icon="heart-rate-monitor" />}
-                      label={`ID ${d.deviceId}${d.heartRate ? ` · ${d.heartRate} bpm` : ''}`}
-                      color="warning"
-                      variant="outlined"
-                      onClick={() => copyDeviceId(d.deviceId)}
-                    />
-                  </Tooltip>
-                ))}
+                {freeDevices.map(d => {
+                  const inOtherSession = Boolean(d.sessionId)
+                  return (
+                    <Tooltip
+                      key={d.deviceId}
+                      title={inOtherSession
+                        ? 'Este sensor está ligado a um atleta de outra sessão ainda aberta. Encerre essa sessão para liberar o sensor; até lá, o vincular aqui pode dar erro.'
+                        : 'Copiar o ID para colar no campo do atleta'}
+                    >
+                      <Chip
+                        icon={<Icon icon="heart-rate-monitor" />}
+                        label={`ID ${d.deviceId}${d.heartRate ? ` · ${d.heartRate} bpm` : ''}${inOtherSession ? ' · em uso em outra sessão' : ''}`}
+                        color={inOtherSession ? 'default' : 'warning'}
+                        variant="outlined"
+                        onClick={() => copyDeviceId(d.deviceId)}
+                      />
+                    </Tooltip>
+                  )
+                })}
               </Box>
             ) : (
               <Typography variant="caption" color="text.secondary">
