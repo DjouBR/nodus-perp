@@ -10,6 +10,14 @@ import { GarminStick2, HeartRateScanner } from 'ant-plus-next'
  * - Sem limite de dispositivos (42+)
  * - Baixa latência (~1 segundo)
  *
+ * Dois tipos de dispositivo:
+ * - MONITORADO: o DeviceId está em sensors.serial (cadastrado). Os dados seguem para os
+ *   callbacks de onHeartRateData (calorias, zonas, gravação, telas).
+ * - APENAS OUVIDO: qualquer outro frequencímetro ANT+ em alcance. Aparece no terminal
+ *   (New device detected) e, pelos callbacks de onDeviceHeard, na lista de sensores
+ *   da sala de espera. Nenhum dado dele é processado até ele ser vinculado a um atleta
+ *   (o vinculo cadastra o sensor e, em até 15 s, ele passa a ser monitorado).
+ *
  * Comportamento sem antena USB:
  * - start() retorna false (não lança erro)
  * - O servidor HTTP/WS sobe normalmente
@@ -20,6 +28,7 @@ export class AntService {
     this.stick = null
     this.scanner = null
     this.callbacks = []
+    this.discoveryCallbacks = []         // recebem dispositivos ouvidos que ainda não são monitorados
     this.isRunning = false
     this.monitoredDevices = new Set()    // DeviceIds que queremos monitorar
     this.lastHeartRateData = new Map()   // Últimos dados de cada dispositivo
@@ -104,8 +113,22 @@ export class AntService {
       console.log(`[ANT+] Total devices detected: ${this.detectedDevices.size}`)
     }
 
-    // Se não estamos monitorando este dispositivo, ignorar silenciosamente
-    if (!this.monitoredDevices.has(deviceId)) return
+    // Dispositivo que ainda não monitoramos: só avisa que foi ouvido (a sala de espera
+    // lista esses sensores para o staff vincular) e ignora o resto
+    if (!this.monitoredDevices.has(deviceId)) {
+      this.discoveryCallbacks.forEach((callback) => {
+        try {
+          callback({
+            deviceId:  deviceId,
+            heartRate: data.ComputedHeartRate || 0,
+            timestamp: Date.now(),
+          })
+        } catch (error) {
+          console.error('[ANT+] Error in discovery callback:', error)
+        }
+      })
+      return
+    }
 
     // Log apenas quando há mudança significativa na FC
     const lastData = this.lastHeartRateData.get(deviceId)
@@ -219,6 +242,15 @@ export class AntService {
    */
   onHeartRateData(callback) {
     this.callbacks.push(callback)
+  }
+
+  /**
+   * Registra um callback para dispositivos ouvidos que ainda não são monitorados
+   * (recebe { deviceId, heartRate, timestamp })
+   * @param {Function} callback
+   */
+  onDeviceHeard(callback) {
+    this.discoveryCallbacks.push(callback)
   }
 
   /**
