@@ -90,6 +90,11 @@ export class HeartRateWebSocketServer {
     const antService = getAntService()
     antService.onHeartRateData((data) => this.handleHeartRateData(data))
 
+    // Sensores ouvidos que ainda não estão cadastrados (fora da lista monitorada):
+    // entram só na lista da sala de espera (list_devices). Nada deles é calculado,
+    // gravado nem enviado às telas de monitoramento.
+    antService.onDeviceHeard((d) => this.noteDevice(d.deviceId, d.heartRate, d.timestamp))
+
     console.log('[WebSocket] Server initialized on path /ws/heartrate')
   }
 
